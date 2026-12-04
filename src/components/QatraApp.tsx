@@ -72,11 +72,64 @@ import { SettingsView } from './modules/SettingsView';
 import { ModalShell } from './ui/CommonUI';
 
 const dataRepository = createDataRepository();
+const SESSION_STORAGE_KEY = 'qatra_active_session_v1';
+
+interface PersistedAuthSession {
+  sessionToken?: string;
+  profileId?: string;
+  email: string;
+  role: UserRole;
+  username: string;
+  phone: string;
+  profileCompleted: boolean;
+  signedInAt: string;
+}
+
+function readPersistedSession(): PersistedAuthSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthSession>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.email || !parsed.role) {
+      return null;
+    }
+    return {
+      sessionToken: parsed.sessionToken || undefined,
+      profileId: parsed.profileId || undefined,
+      email: String(parsed.email).trim().toLowerCase(),
+      role: parsed.role,
+      username: String(parsed.username || ''),
+      phone: String(parsed.phone || ''),
+      profileCompleted: Boolean(parsed.profileCompleted),
+      signedInAt: String(parsed.signedInAt || new Date().toISOString()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSession(session: PersistedAuthSession | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!session) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage quota / private mode issues
+  }
+}
 
 export default function QatraApp() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [profileCompleted, setProfileCompleted] = useState(false);
   const [activeRole, setActiveRole] = useState<UserRole>('supervisor');
+  const [activeUserId, setActiveUserId] = useState<string>('');
+  const [activeUserName, setActiveUserName] = useState<string>('');
+  const [activeUserPhone, setActiveUserPhone] = useState<string>('');
+  const [activeSessionToken, setActiveSessionToken] = useState<string>('');
   const [activeView, setActiveView] = useState<AppNavView>('dashboard');
   const [language, setLanguage] = useState<LanguageCode>('en');
   const [theme, setTheme] = useState<ThemePreference>('light');
@@ -127,16 +180,20 @@ export default function QatraApp() {
     }
   }, []);
 
-  // Hydrate persisted IndexedDB state cleanly on startup
+  // Hydrate persisted IndexedDB state & persistent auth session on startup
   useEffect(() => {
     let active = true;
     const hydrate = async () => {
       try {
+        const persistedSession = readPersistedSession();
         const saved = await loadWorkspaceState();
         if (!active) return;
+
+        let loadedUsers: UserAccount[] = INITIAL_USERS;
         if (saved && typeof saved === 'object') {
           if (Array.isArray(saved.users) && saved.users.length > 0) {
-            setUsers(saved.users.filter(Boolean));
+            loadedUsers = saved.users.filter(Boolean);
+            setUsers(loadedUsers);
           }
           if (Array.isArray(saved.campaigns)) setCampaigns(saved.campaigns.filter(Boolean));
           if (Array.isArray(saved.areas)) setAreas(saved.areas.filter(Boolean));
@@ -161,6 +218,71 @@ export default function QatraApp() {
           }
           if (Array.isArray(saved.roleMatrix) && saved.roleMatrix.length > 0) {
             setRoleMatrix(saved.roleMatrix.filter(Boolean));
+          }
+        }
+
+        if (persistedSession) {
+          setActiveRole(persistedSession.role);
+          setActiveUserEmail(persistedSession.email);
+          setActiveUserId(persistedSession.profileId || '');
+          setActiveUserName(persistedSession.username || '');
+          setActiveUserPhone(persistedSession.phone || '');
+          setActiveSessionToken(persistedSession.sessionToken || '');
+          setProfileCompleted(Boolean(persistedSession.profileCompleted));
+          setIsAuthenticated(true);
+          setActiveView('dashboard');
+
+          if (persistedSession.profileCompleted && persistedSession.username) {
+            const existsInLoaded = loadedUsers.some(
+              (u) =>
+                (persistedSession.profileId && u.id === persistedSession.profileId) ||
+                (u.email.toLowerCase() === persistedSession.email &&
+                  u.phone === persistedSession.phone)
+            );
+            if (!existsInLoaded) {
+              const restoredAccount: UserAccount = {
+                id: persistedSession.profileId || `usr-${Date.now()}`,
+                name: persistedSession.username,
+                email: persistedSession.email,
+                role: persistedSession.role,
+                assignedArea:
+                  persistedSession.role === 'admin' ? 'Central Administration' : 'Unassigned',
+                phone: persistedSession.phone,
+                avatarUrl:
+                  persistedSession.role === 'admin'
+                    ? ASSET_PATHS.avatarAdmin
+                    : persistedSession.role === 'supervisor'
+                    ? ASSET_PATHS.avatarSupervisor
+                    : ASSET_PATHS.avatarWorker,
+                status: 'Active',
+                lastActive: 'Active session',
+              };
+              setUsers((prev) => [restoredAccount, ...prev]);
+            }
+          }
+
+          if (
+            persistedSession.sessionToken &&
+            typeof navigator !== 'undefined' &&
+            navigator.onLine &&
+            isSupabaseConfigured()
+          ) {
+            void dataRepository
+              .verifyUserSession(persistedSession.sessionToken)
+              .then((verified) => {
+                if (!active || !verified) return;
+                if (verified.active === false) {
+                  writePersistedSession(null);
+                  setIsAuthenticated(false);
+                  setProfileCompleted(false);
+                  setActiveUserEmail('');
+                  setActiveUserId('');
+                  setActiveUserName('');
+                  setActiveUserPhone('');
+                  setActiveSessionToken('');
+                }
+              })
+              .catch(() => {});
           }
         }
       } finally {
@@ -192,10 +314,14 @@ export default function QatraApp() {
         if (!active) return;
         if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
           setUsers((prev) => {
-            const byEmail = new Map<string, UserAccount>();
-            for (const u of prev) byEmail.set(u.email.toLowerCase(), u);
-            for (const ru of remoteUsers) byEmail.set(ru.email.toLowerCase(), ru);
-            return Array.from(byEmail.values());
+            const byIdentity = new Map<string, UserAccount>();
+            const keyOf = (u: UserAccount) => {
+              const digits = (u.phone || '').replace(/\D/g, '');
+              return `${u.email.toLowerCase()}::${digits || u.name.toLowerCase()}`;
+            };
+            for (const u of prev) byIdentity.set(keyOf(u), u);
+            for (const ru of remoteUsers) byIdentity.set(keyOf(ru), ru);
+            return Array.from(byIdentity.values());
           });
         }
         if (Array.isArray(remoteVisits)) {
@@ -250,29 +376,60 @@ export default function QatraApp() {
 
   const [activeUserEmail, setActiveUserEmail] = useState<string>('');
 
-  const currentUser: UserAccount =
-    users.find((u) => activeUserEmail && u.email.toLowerCase() === activeUserEmail.toLowerCase()) ||
-    users.find((u) => u.role === activeRole) || {
-      id: `session-${activeRole}`,
-      name:
-        activeRole === 'worker'
-          ? 'Field Worker'
-          : activeRole === 'supervisor'
-          ? 'Area Supervisor'
-          : 'System Administrator',
-      email: activeUserEmail || `${activeRole}@gmail.com`,
-      role: activeRole,
-      assignedArea: 'Unassigned',
-      phone: '',
-      avatarUrl:
-        activeRole === 'admin'
-          ? ASSET_PATHS.avatarAdmin
-          : activeRole === 'supervisor'
-          ? ASSET_PATHS.avatarSupervisor
-          : ASSET_PATHS.avatarWorker,
-      status: 'Active',
-      lastActive: 'Current session',
-    };
+  const matchedCurrentUser =
+    (activeUserId ? users.find((u) => u.id === activeUserId) : undefined) ||
+    (activeUserEmail && activeUserPhone
+      ? users.find(
+          (u) =>
+            u.email.toLowerCase() === activeUserEmail.toLowerCase() &&
+            u.phone.replace(/\D/g, '') === activeUserPhone.replace(/\D/g, '')
+        )
+      : undefined) ||
+    (activeUserEmail
+      ? users.find((u) => u.email.toLowerCase() === activeUserEmail.toLowerCase())
+      : undefined) ||
+    users.find((u) => u.role === activeRole);
+
+  const currentUser: UserAccount = activeUserName
+    ? {
+        id: matchedCurrentUser?.id || activeUserId || `session-${activeRole}`,
+        name: activeUserName,
+        email: activeUserEmail || matchedCurrentUser?.email || `${activeRole}@gmail.com`,
+        role: activeRole,
+        assignedArea:
+          matchedCurrentUser?.assignedArea ||
+          (activeRole === 'admin' ? 'Central Administration' : 'Unassigned'),
+        phone: activeUserPhone || matchedCurrentUser?.phone || '',
+        avatarUrl:
+          activeRole === 'admin'
+            ? ASSET_PATHS.avatarAdmin
+            : activeRole === 'supervisor'
+            ? ASSET_PATHS.avatarSupervisor
+            : ASSET_PATHS.avatarWorker,
+        status: matchedCurrentUser?.status || 'Active',
+        lastActive: 'Active session',
+      }
+    : matchedCurrentUser || {
+        id: `session-${activeRole}`,
+        name:
+          activeRole === 'worker'
+            ? 'Field Worker'
+            : activeRole === 'supervisor'
+            ? 'Area Supervisor'
+            : 'System Administrator',
+        email: activeUserEmail || `${activeRole}@gmail.com`,
+        role: activeRole,
+        assignedArea: 'Unassigned',
+        phone: '',
+        avatarUrl:
+          activeRole === 'admin'
+            ? ASSET_PATHS.avatarAdmin
+            : activeRole === 'supervisor'
+            ? ASSET_PATHS.avatarSupervisor
+            : ASSET_PATHS.avatarWorker,
+        status: 'Active',
+        lastActive: 'Current session',
+      };
 
   // Automatically create missing follow-up tasks from real eligible field visits (never duplicates)
   useEffect(() => {
@@ -429,12 +586,28 @@ export default function QatraApp() {
     email: string,
     options?: { skipProfileStep?: boolean }
   ) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    const skipProfile = Boolean(options?.skipProfileStep);
     setActiveRole(role);
-    setActiveUserEmail(email);
+    setActiveUserEmail(normalizedEmail);
+    setActiveUserId('');
+    setActiveUserName('');
+    setActiveUserPhone('');
+    setActiveSessionToken('');
     setActiveView('dashboard');
-    setProfileCompleted(Boolean(options?.skipProfileStep));
+    setProfileCompleted(skipProfile);
     setIsAuthenticated(true);
-    if (options?.skipProfileStep) {
+
+    writePersistedSession({
+      email: normalizedEmail,
+      role,
+      username: '',
+      phone: '',
+      profileCompleted: skipProfile,
+      signedInAt: new Date().toISOString(),
+    });
+
+    if (skipProfile) {
       showToast(
         `Signed in as ${
           role === 'worker'
@@ -448,26 +621,46 @@ export default function QatraApp() {
   };
 
   const handleLogout = () => {
+    const tokenToClose = activeSessionToken;
+    writePersistedSession(null);
+    if (tokenToClose && isOnline && isSupabaseConfigured()) {
+      void dataRepository.signOutUserSession(tokenToClose).catch(() => {});
+    }
     setIsAuthenticated(false);
     setProfileCompleted(false);
     setActiveUserEmail('');
+    setActiveUserId('');
+    setActiveUserName('');
+    setActiveUserPhone('');
+    setActiveSessionToken('');
   };
 
-  const upsertCurrentUserProfile = (username: string, phone: string) => {
+  const upsertCurrentUserProfile = (username: string, phone: string, explicitId?: string) => {
     const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
+    const phoneDigits = phone.replace(/\D/g, '');
     setUsers((prev) => {
       const existingIndex = prev.findIndex(
-        (u) => u.email.toLowerCase() === emailNormalized || u.id === currentUser.id
+        (u) =>
+          (explicitId && u.id === explicitId) ||
+          (u.email.toLowerCase() === emailNormalized &&
+            phoneDigits.length >= 7 &&
+            u.phone.replace(/\D/g, '') === phoneDigits)
       );
       if (existingIndex >= 0) {
         return prev.map((u, idx) =>
           idx === existingIndex
-            ? { ...u, name: username, phone, lastActive: 'Active now' }
+            ? {
+                ...u,
+                id: explicitId || u.id,
+                name: username,
+                phone,
+                lastActive: 'Active now',
+              }
             : u
         );
       }
       const newAccount: UserAccount = {
-        id: `usr-${Date.now()}`,
+        id: explicitId || `usr-${Date.now()}`,
         name: username,
         email: emailNormalized,
         role: activeRole,
@@ -490,6 +683,8 @@ export default function QatraApp() {
   const handleCompletePostSignInProfile = async (username: string, phone: string) => {
     const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
     let savedToRemote = false;
+    let resolvedId = `usr-${Date.now()}`;
+    let resolvedToken = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     if (isOnline && isSupabaseConfigured()) {
       try {
@@ -500,12 +695,30 @@ export default function QatraApp() {
           phone,
         });
         savedToRemote = res.savedToRemote;
+        if (res.id) resolvedId = res.id;
+        if (res.sessionToken) resolvedToken = res.sessionToken;
       } catch {
         // Keep local IndexedDB profile update if remote RPC is not yet executed
       }
     }
 
-    upsertCurrentUserProfile(username, phone);
+    setActiveUserId(resolvedId);
+    setActiveUserName(username);
+    setActiveUserPhone(phone);
+    setActiveSessionToken(resolvedToken);
+
+    writePersistedSession({
+      sessionToken: resolvedToken,
+      profileId: resolvedId,
+      email: emailNormalized,
+      role: activeRole,
+      username,
+      phone,
+      profileCompleted: true,
+      signedInAt: new Date().toISOString(),
+    });
+
+    upsertCurrentUserProfile(username, phone, resolvedId);
     setLogs((prev) => [
       {
         id: `log-${Date.now()}`,
@@ -513,7 +726,7 @@ export default function QatraApp() {
         actorName: username,
         actorRole: activeRole,
         action: savedToRemote
-          ? 'Saved username and phone number to Supabase after sign in'
+          ? 'Saved username, phone number & active session to Supabase'
           : 'Verified username and phone number on sign in',
         target: emailNormalized,
         outcome: 'Success',
@@ -524,7 +737,7 @@ export default function QatraApp() {
     setActiveView('dashboard');
     showToast(
       savedToRemote
-        ? `Welcome, ${username}! Profile saved to Supabase & Dashboard opened.`
+        ? `Welcome, ${username}! Session & profile saved to Supabase.`
         : `Welcome, ${username}! Dashboard opened.`
     );
   };
@@ -1307,6 +1520,19 @@ export default function QatraApp() {
     }
   };
 
+  if (!hydrated) {
+    return (
+      <div className="min-h-screen w-full bg-[#F4F8FF] dark:bg-slate-950 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-10 h-10 rounded-full border-4 border-[#1D70F1]/25 border-t-[#1D70F1] animate-spin" />
+          <p className="text-sm font-semibold text-[#082B59] dark:text-slate-200">
+            Restoring QatraTrack AI session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return (
       <LoginPage
@@ -1324,16 +1550,12 @@ export default function QatraApp() {
   }
 
   if (!profileCompleted) {
-    const matchedUser = users.find(
-      (u) => activeUserEmail && u.email.toLowerCase() === activeUserEmail.toLowerCase()
-    );
-    const hasSavedPhone = Boolean(matchedUser?.phone && matchedUser.phone.trim());
     return (
       <PostSignInProfilePage
         email={activeUserEmail || currentUser.email}
         role={activeRole}
-        initialName={hasSavedPhone && matchedUser ? matchedUser.name : ''}
-        initialPhone={hasSavedPhone && matchedUser ? matchedUser.phone : ''}
+        initialName=""
+        initialPhone=""
         language={language}
         theme={theme}
         onLanguageChange={setLanguage}
@@ -1669,7 +1891,19 @@ export default function QatraApp() {
             onLanguageChange={setLanguage}
             onThemeChange={setTheme}
             onUpdateProfile={(name, phone) => {
-              upsertCurrentUserProfile(name, phone);
+              setActiveUserName(name);
+              setActiveUserPhone(phone);
+              upsertCurrentUserProfile(name, phone, activeUserId || undefined);
+              writePersistedSession({
+                sessionToken: activeSessionToken || undefined,
+                profileId: activeUserId || undefined,
+                email: (activeUserEmail || currentUser.email).trim().toLowerCase(),
+                role: activeRole,
+                username: name,
+                phone,
+                profileCompleted: true,
+                signedInAt: new Date().toISOString(),
+              });
               if (isOnline && isSupabaseConfigured()) {
                 void dataRepository
                   .saveSignInProfile({

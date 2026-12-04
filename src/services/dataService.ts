@@ -754,7 +754,22 @@ export interface QatraDataRepository {
     role: UserAccount['role'];
     username: string;
     phone: string;
-  }): Promise<{ id: string; name: string; phone: string; savedToRemote: boolean }>;
+  }): Promise<{
+    id: string;
+    name: string;
+    phone: string;
+    savedToRemote: boolean;
+    sessionToken?: string;
+  }>;
+  verifyUserSession(sessionToken: string): Promise<{
+    active: boolean;
+    profileId?: string;
+    email?: string;
+    role?: UserAccount['role'];
+    username?: string;
+    phone?: string;
+  } | null>;
+  signOutUserSession(sessionToken: string): Promise<void>;
 }
 
 interface SupabaseHouseholdRow {
@@ -1239,36 +1254,103 @@ export const createSupabaseRestRepository = (
       return { ...payload, id: `cmp-${Date.now()}` };
     },
     async fetchUsers() {
-      const res = await fetch('/api/users', { method: 'GET', cache: 'no-store' });
-      if (!res.ok) return [];
-      const data = (await res.json()) as { ok?: boolean; users?: UserAccount[] };
-      return Array.isArray(data.users) ? data.users : [];
+      try {
+        const res = await fetch('/api/users', { method: 'GET', cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as { ok?: boolean; users?: UserAccount[] };
+          if (Array.isArray(data.users)) return data.users;
+        }
+      } catch {
+        // Fallback to direct Supabase RPC
+      }
+      const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/list_all_profiles`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({}),
+      });
+      if (!rpcRes.ok) return [];
+      const rows = (await rpcRes.json()) as Array<Record<string, unknown>>;
+      return Array.isArray(rows)
+        ? rows.map((row) => {
+            const r = (String(row.role || 'worker') as UserAccount['role']) || 'worker';
+            return {
+              id: String(row.id),
+              name: String(row.name || ''),
+              email: String(row.email || '').toLowerCase(),
+              role: r,
+              assignedArea: String(row.assigned_area || 'Unassigned'),
+              phone: String(row.phone || ''),
+              avatarUrl:
+                r === 'admin'
+                  ? '/images/avatar_admin_1796207952607.jpg'
+                  : r === 'supervisor'
+                  ? '/images/avatar_supervisor_1796207952070.jpg'
+                  : '/images/avatar_field_worker_1796207951547.jpg',
+              status: (String(row.status || 'Active') as UserAccount['status']) || 'Active',
+              lastActive: row.last_active
+                ? new Date(String(row.last_active)).toLocaleString()
+                : 'Synced from Supabase',
+            };
+          })
+        : [];
     },
     async createUser(payload) {
-      const res = await fetch('/api/users', {
+      try {
+        const res = await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: payload.email,
+            name: payload.name,
+            role: payload.role,
+            phone: payload.phone,
+            assignedArea: payload.assignedArea,
+            status: payload.status,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { user?: UserAccount };
+          if (data.user) return data.user;
+        }
+      } catch {
+        // Fallback to direct Supabase RPC
+      }
+      const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/upsert_app_user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildHeaders(),
         body: JSON.stringify({
-          email: payload.email,
-          name: payload.name,
-          role: payload.role,
-          phone: payload.phone,
-          assignedArea: payload.assignedArea,
-          status: payload.status,
+          p_email: payload.email.trim().toLowerCase(),
+          p_name: payload.name.trim(),
+          p_role: payload.role,
+          p_phone: payload.phone.trim(),
+          p_assigned_area: payload.assignedArea || 'Unassigned',
+          p_status: payload.status || 'Active',
         }),
       });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error || 'Failed to save user to Supabase.');
+      if (!rpcRes.ok) {
+        throw new Error('Failed to save user to Supabase.');
       }
-      const data = (await res.json()) as { user?: UserAccount };
-      return data.user || { ...payload, id: `usr-${Date.now()}` };
+      const row = (await rpcRes.json()) as Record<string, unknown>;
+      return {
+        ...payload,
+        id: String(row?.id || `usr-${Date.now()}`),
+      };
     },
     async updateUserStatus(email, status) {
-      await fetch('/api/users', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, status }),
+      try {
+        const res = await fetch('/api/users', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, status }),
+        });
+        if (res.ok) return;
+      } catch {
+        // Fallback to direct Supabase RPC
+      }
+      await fetch(`${baseUrl}/rest/v1/rpc/update_app_user_status`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({ p_email: email.trim().toLowerCase(), p_status: status }),
       });
     },
     async createArea(payload) {
@@ -1329,32 +1411,165 @@ export const createSupabaseRestRepository = (
       }
     },
     async saveSignInProfile(payload) {
-      const res = await fetch('/api/users', {
+      const email = payload.email.trim().toLowerCase();
+      const username = payload.username.trim();
+      const phone = payload.phone.trim();
+
+      try {
+        const res = await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'start_session',
+            email,
+            role: payload.role,
+            name: username,
+            username,
+            phone,
+            status: 'Active',
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            savedToSupabase?: boolean;
+            sessionToken?: string;
+            user?: { id?: string; name?: string; phone?: string };
+          };
+          return {
+            id: String(data.user?.id || `usr-${Date.now()}`),
+            name: String(data.user?.name || username),
+            phone: String(data.user?.phone || phone),
+            savedToRemote: Boolean(data.savedToSupabase),
+            sessionToken: data.sessionToken || undefined,
+          };
+        }
+      } catch {
+        // Fallback directly to Supabase RPC if server route has no runtime env in shared deploy
+      }
+
+      // Direct Supabase RPC: prefer start_user_session, fallback to upsert_app_user
+      const sessionRpc = await fetch(`${baseUrl}/rest/v1/rpc/start_user_session`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildHeaders(),
         body: JSON.stringify({
-          email: payload.email.trim().toLowerCase(),
-          role: payload.role,
-          name: payload.username.trim(),
-          username: payload.username.trim(),
-          phone: payload.phone.trim(),
-          status: 'Active',
+          p_email: email,
+          p_role: payload.role,
+          p_username: username,
+          p_phone: phone,
         }),
       });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error || 'Failed to save profile to Supabase.');
+      if (sessionRpc.ok) {
+        const rows = (await sessionRpc.json()) as Array<Record<string, unknown>>;
+        const sRow = Array.isArray(rows) ? rows[0] : rows;
+        return {
+          id: String(sRow?.profile_id || `usr-${Date.now()}`),
+          name: String(sRow?.username || username),
+          phone: String(sRow?.phone || phone),
+          savedToRemote: true,
+          sessionToken: sRow?.session_token ? String(sRow.session_token) : undefined,
+        };
       }
-      const data = (await res.json()) as {
-        savedToSupabase?: boolean;
-        user?: { id?: string; name?: string; phone?: string };
-      };
+
+      const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/upsert_app_user`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          p_email: email,
+          p_name: username,
+          p_role: payload.role,
+          p_phone: phone,
+          p_assigned_area: 'Unassigned',
+          p_status: 'Active',
+        }),
+      });
+      if (!rpcRes.ok) {
+        throw new Error('Failed to save profile to Supabase.');
+      }
+      const row = (await rpcRes.json()) as Record<string, unknown>;
       return {
-        id: String(data.user?.id || `usr-${Date.now()}`),
-        name: String(data.user?.name || payload.username.trim()),
-        phone: String(data.user?.phone || payload.phone.trim()),
-        savedToRemote: Boolean(data.savedToSupabase),
+        id: String(row?.id || `usr-${Date.now()}`),
+        name: String(row?.name || username),
+        phone: String(row?.phone || phone),
+        savedToRemote: true,
       };
+    },
+    async verifyUserSession(sessionToken) {
+      if (!sessionToken) return null;
+      try {
+        const res = await fetch(
+          `/api/users?sessionToken=${encodeURIComponent(sessionToken)}`,
+          { method: 'GET', cache: 'no-store' }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok?: boolean;
+            active?: boolean | null;
+            session?: {
+              profileId?: string;
+              email?: string;
+              role?: UserAccount['role'];
+              username?: string;
+              phone?: string;
+            } | null;
+          };
+          if (typeof data.active === 'boolean') {
+            return {
+              active: data.active,
+              profileId: data.session?.profileId,
+              email: data.session?.email,
+              role: data.session?.role,
+              username: data.session?.username,
+              phone: data.session?.phone,
+            };
+          }
+        }
+      } catch {
+        // Fallback to direct Supabase RPC
+      }
+
+      try {
+        const rpcRes = await fetch(`${baseUrl}/rest/v1/rpc/get_active_user_session`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({ p_session_token: sessionToken }),
+        });
+        if (!rpcRes.ok) return null;
+        const rows = (await rpcRes.json()) as Array<Record<string, unknown>>;
+        const row = Array.isArray(rows) ? rows[0] : rows;
+        if (!row) return null;
+        return {
+          active: Boolean(row.active),
+          profileId: row.profile_id ? String(row.profile_id) : undefined,
+          email: row.email ? String(row.email).toLowerCase() : undefined,
+          role: row.role ? (String(row.role) as UserAccount['role']) : undefined,
+          username: row.username ? String(row.username) : undefined,
+          phone: row.phone ? String(row.phone) : undefined,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async signOutUserSession(sessionToken) {
+      if (!sessionToken) return;
+      try {
+        const res = await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'sign_out', sessionToken }),
+        });
+        if (res.ok) return;
+      } catch {
+        // Fallback directly to Supabase RPC
+      }
+      try {
+        await fetch(`${baseUrl}/rest/v1/rpc/end_user_session`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({ p_session_token: sessionToken }),
+        });
+      } catch {
+        // Ignore network errors during logout
+      }
     },
   };
 };
@@ -1484,6 +1699,12 @@ export const createPreviewRepository = (): QatraDataRepository => ({
       phone: payload.phone.trim(),
       savedToRemote: false,
     };
+  },
+  async verifyUserSession() {
+    return null;
+  },
+  async signOutUserSession() {
+    return;
   },
 });
 

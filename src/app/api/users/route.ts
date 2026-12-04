@@ -65,7 +65,7 @@ function mapProfileRow(row: SupabaseProfileRow) {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   const { url, key } = getSupabaseConfig();
   if (!url || !key) {
     return NextResponse.json(
@@ -75,6 +75,41 @@ export async function GET() {
   }
 
   const headers = buildSupabaseHeaders(key);
+  const sessionToken = request.nextUrl.searchParams.get('sessionToken')?.trim() || '';
+
+  if (sessionToken) {
+    try {
+      const res = await fetch(`${url}/rest/v1/rpc/get_active_user_session`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ p_session_token: sessionToken }),
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        return NextResponse.json({ ok: false, active: null }, { status: res.status });
+      }
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      return NextResponse.json({
+        ok: true,
+        active: Boolean(row?.active),
+        session: row
+          ? {
+              sessionToken: String(row.session_token || ''),
+              profileId: row.profile_id ? String(row.profile_id) : '',
+              email: String(row.email || '').toLowerCase(),
+              role: (String(row.role || 'worker') as UserRole) || 'worker',
+              username: String(row.username || ''),
+              phone: String(row.phone || ''),
+              signedInAt: row.signed_in_at ? String(row.signed_in_at) : '',
+            }
+          : null,
+      });
+    } catch {
+      return NextResponse.json({ ok: false, active: null }, { status: 500 });
+    }
+  }
+
   try {
     let res = await fetch(`${url}/rest/v1/rpc/list_all_profiles`, {
       method: 'POST',
@@ -133,6 +168,26 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const headers = buildSupabaseHeaders(key);
+  const action = String(body.action || '').trim();
+
+  if (action === 'sign_out') {
+    const sessionToken = String(body.sessionToken || '').trim();
+    if (!sessionToken) {
+      return NextResponse.json({ ok: true });
+    }
+    try {
+      await fetch(`${url}/rest/v1/rpc/end_user_session`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ p_session_token: sessionToken }),
+      });
+      return NextResponse.json({ ok: true });
+    } catch {
+      return NextResponse.json({ ok: false }, { status: 500 });
+    }
+  }
+
   const email = String(body.email || '').trim().toLowerCase();
   const name = String(body.name || body.username || '').trim();
   const roleRaw = String(body.role || 'worker').trim().toLowerCase() as UserRole;
@@ -155,9 +210,43 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const headers = buildSupabaseHeaders(key);
-
   try {
+    if (action === 'start_session') {
+      const sessionRes = await fetch(`${url}/rest/v1/rpc/start_user_session`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          p_email: email,
+          p_role: role,
+          p_username: name,
+          p_phone: phone,
+        }),
+      });
+
+      if (sessionRes.ok) {
+        const sData = (await sessionRes.json()) as Array<Record<string, unknown>>;
+        const sRow = Array.isArray(sData) ? sData[0] : sData;
+        const profileId = String(sRow?.profile_id || `usr-${Date.now()}`);
+        return NextResponse.json({
+          ok: true,
+          savedToSupabase: true,
+          sessionToken: String(sRow?.session_token || ''),
+          user: {
+            id: profileId,
+            name: String(sRow?.username || name),
+            email,
+            role,
+            assignedArea,
+            phone: String(sRow?.phone || phone),
+            avatarUrl: avatarForRole(role),
+            status: 'Active',
+            lastActive: 'Active now',
+          },
+        });
+      }
+      // If start_user_session RPC isn't installed yet, fall through cleanly to save profile
+    }
+
     // 1) Preferred: upsert_app_user RPC (handles any user + bypasses RLS safely via SECURITY DEFINER)
     let res = await fetch(`${url}/rest/v1/rpc/upsert_app_user`, {
       method: 'POST',
@@ -186,14 +275,11 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 3) Fallback: direct PostgREST upsert into profiles
+    // 3) Fallback: direct PostgREST insert into profiles
     if (res.status === 404) {
-      res = await fetch(`${url}/rest/v1/profiles?on_conflict=email`, {
+      res = await fetch(`${url}/rest/v1/profiles`, {
         method: 'POST',
-        headers: {
-          ...headers,
-          Prefer: 'resolution=merge-duplicates,return=representation',
-        },
+        headers,
         body: JSON.stringify({
           email,
           name,
