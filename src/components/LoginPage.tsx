@@ -248,31 +248,40 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     if (Object.keys(errs).length > 0) return;
 
     setIsSignUpBusy(true);
-    window.setTimeout(() => {
-      const expectedAccount = BUILTIN_ACCOUNTS[emailTrim];
-      const assignedRole = expectedAccount ? expectedAccount.role : signUpRole;
+    const expectedAccount = BUILTIN_ACCOUNTS[emailTrim];
+    const assignedRole = expectedAccount ? expectedAccount.role : signUpRole;
+    const assignedAreaVal = signUpArea.trim() || 'Unassigned';
 
-      const newUser: UserAccount = {
-        id: `usr-${Date.now()}`,
-        name: nameTrim,
-        email: emailTrim,
-        role: assignedRole,
-        assignedArea: signUpArea.trim() || 'Unassigned',
-        phone: phoneTrim,
-        avatarUrl:
-          assignedRole === 'admin'
-            ? ASSET_PATHS.avatarAdmin
-            : assignedRole === 'supervisor'
-            ? ASSET_PATHS.avatarSupervisor
-            : ASSET_PATHS.avatarWorker,
-        status: 'Active',
-        lastActive: 'Just registered',
-      };
-      onRegisterUser(newUser);
+    let createdUser: UserAccount = {
+      id: `usr-${Date.now()}`,
+      name: nameTrim,
+      email: emailTrim,
+      role: assignedRole,
+      assignedArea: assignedAreaVal,
+      phone: phoneTrim,
+      avatarUrl:
+        assignedRole === 'admin'
+          ? ASSET_PATHS.avatarAdmin
+          : assignedRole === 'supervisor'
+          ? ASSET_PATHS.avatarSupervisor
+          : ASSET_PATHS.avatarWorker,
+      status: 'Active',
+      lastActive: 'Just registered',
+    };
+
+    void (async () => {
+      if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          createdUser = await authRepository.createUser(createdUser);
+        } catch {
+          // Keep local account if remote SQL functions aren't applied yet
+        }
+      }
+      onRegisterUser(createdUser);
       setSessionPasswords((prev) => ({ ...prev, [emailTrim]: signUpPassword }));
       setIsSignUpBusy(false);
       onLogin(assignedRole, emailTrim, { skipProfileStep: true });
-    }, 500);
+    })();
   };
 
   const isDark = theme === 'dark';

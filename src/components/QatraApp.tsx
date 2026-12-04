@@ -184,11 +184,20 @@ export default function QatraApp() {
         if (Array.isArray(remoteHouseholds)) {
           setHouseholds(remoteHouseholds);
         }
-        const [remoteVisits, remoteFollowUps] = await Promise.all([
+        const [remoteUsers, remoteVisits, remoteFollowUps] = await Promise.all([
+          dataRepository.fetchUsers(),
           dataRepository.fetchVisits(),
           dataRepository.fetchFollowUps(),
         ]);
         if (!active) return;
+        if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
+          setUsers((prev) => {
+            const byEmail = new Map<string, UserAccount>();
+            for (const u of prev) byEmail.set(u.email.toLowerCase(), u);
+            for (const ru of remoteUsers) byEmail.set(ru.email.toLowerCase(), ru);
+            return Array.from(byEmail.values());
+          });
+        }
         if (Array.isArray(remoteVisits)) {
           setVisits(remoteVisits);
         }
@@ -1514,28 +1523,53 @@ export default function QatraApp() {
             areas={areas}
             logs={logs}
             roleMatrix={roleMatrix}
-            onAddUser={(u) => {
-              setUsers((prev) => [{ ...u, id: `usr-${Date.now()}` }, ...prev]);
+            onAddUser={async (u) => {
+              let createdUser: UserAccount = { ...u, id: `usr-${Date.now()}` };
+              let savedRemote = false;
+              if (isOnline && isSupabaseConfigured()) {
+                try {
+                  createdUser = await dataRepository.createUser(u);
+                  savedRemote = true;
+                } catch {
+                  // Keep local IndexedDB user if Supabase RPC is not yet installed
+                }
+              }
+              setUsers((prev) => {
+                const filtered = prev.filter(
+                  (existing) => existing.email.toLowerCase() !== createdUser.email.toLowerCase()
+                );
+                return [createdUser, ...filtered];
+              });
               setLogs((prev) => [
                 {
                   id: `log-${Date.now()}`,
                   timestamp: new Date().toLocaleString(),
                   actorName: currentUser.name,
                   actorRole: currentUser.role,
-                  action: 'Created user account',
-                  target: u.email,
+                  action: savedRemote
+                    ? 'Created user account in Supabase'
+                    : 'Created user account',
+                  target: createdUser.email,
                   outcome: 'Success',
                 },
                 ...prev,
               ]);
-              showToast(`User ${u.name} added.`);
+              showToast(
+                savedRemote
+                  ? `User ${createdUser.name} saved to Supabase.`
+                  : `User ${createdUser.name} added.`
+              );
             }}
             onToggleUserStatus={(userId) => {
+              const targetUser = users.find((u) => u.id === userId);
+              const nextStatus: UserAccount['status'] =
+                targetUser?.status === 'Active' ? 'Inactive' : 'Active';
+              if (targetUser && isOnline && isSupabaseConfigured()) {
+                void dataRepository.updateUserStatus(targetUser.email, nextStatus).catch(() => {});
+              }
               setUsers((prev) =>
                 prev.map((u) =>
-                  u.id === userId
-                    ? { ...u, status: u.status === 'Active' ? 'Inactive' : 'Active' }
-                    : u
+                  u.id === userId ? { ...u, status: nextStatus } : u
                 )
               );
               showToast('User account status updated.');
@@ -1636,6 +1670,16 @@ export default function QatraApp() {
             onThemeChange={setTheme}
             onUpdateProfile={(name, phone) => {
               upsertCurrentUserProfile(name, phone);
+              if (isOnline && isSupabaseConfigured()) {
+                void dataRepository
+                  .saveSignInProfile({
+                    email: activeUserEmail || currentUser.email,
+                    role: activeRole,
+                    username: name,
+                    phone,
+                  })
+                  .catch(() => {});
+              }
             }}
             onLogout={handleLogout}
           />

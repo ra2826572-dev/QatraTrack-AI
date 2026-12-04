@@ -722,7 +722,9 @@ export interface QatraDataRepository {
   addChildRecord(payload: Omit<ChildRecord, 'id'>): Promise<ChildRecord>;
   updateFollowUpStatus(id: string, status: FollowUpStatus): Promise<void>;
   createCampaign(payload: Omit<Campaign, 'id'>): Promise<Campaign>;
+  fetchUsers(): Promise<UserAccount[]>;
   createUser(payload: Omit<UserAccount, 'id'>): Promise<UserAccount>;
+  updateUserStatus(email: string, status: UserAccount['status']): Promise<void>;
   createArea(payload: Omit<AreaSector, 'id'>): Promise<AreaSector>;
   markNotificationRead(id: string): Promise<void>;
   syncPendingRecords(
@@ -1236,8 +1238,38 @@ export const createSupabaseRestRepository = (
     async createCampaign(payload) {
       return { ...payload, id: `cmp-${Date.now()}` };
     },
+    async fetchUsers() {
+      const res = await fetch('/api/users', { method: 'GET', cache: 'no-store' });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { ok?: boolean; users?: UserAccount[] };
+      return Array.isArray(data.users) ? data.users : [];
+    },
     async createUser(payload) {
-      return { ...payload, id: `usr-${Date.now()}` };
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: payload.email,
+          name: payload.name,
+          role: payload.role,
+          phone: payload.phone,
+          assignedArea: payload.assignedArea,
+          status: payload.status,
+        }),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'Failed to save user to Supabase.');
+      }
+      const data = (await res.json()) as { user?: UserAccount };
+      return data.user || { ...payload, id: `usr-${Date.now()}` };
+    },
+    async updateUserStatus(email, status) {
+      await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, status }),
+      });
     },
     async createArea(payload) {
       return { ...payload, id: `area-${Date.now()}` };
@@ -1297,25 +1329,31 @@ export const createSupabaseRestRepository = (
       }
     },
     async saveSignInProfile(payload) {
-      const res = await fetch(`${baseUrl}/rest/v1/rpc/save_signin_profile`, {
+      const res = await fetch('/api/users', {
         method: 'POST',
-        headers: buildHeaders(),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          p_email: payload.email.trim().toLowerCase(),
-          p_role: payload.role,
-          p_username: payload.username.trim(),
-          p_phone: payload.phone.trim(),
+          email: payload.email.trim().toLowerCase(),
+          role: payload.role,
+          name: payload.username.trim(),
+          username: payload.username.trim(),
+          phone: payload.phone.trim(),
+          status: 'Active',
         }),
       });
       if (!res.ok) {
-        throw new Error('Failed to save profile to Supabase.');
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'Failed to save profile to Supabase.');
       }
-      const row = (await res.json()) as Record<string, unknown>;
+      const data = (await res.json()) as {
+        savedToSupabase?: boolean;
+        user?: { id?: string; name?: string; phone?: string };
+      };
       return {
-        id: String(row?.id || `usr-${Date.now()}`),
-        name: String(row?.name || payload.username.trim()),
-        phone: String(row?.phone || payload.phone.trim()),
-        savedToRemote: true,
+        id: String(data.user?.id || `usr-${Date.now()}`),
+        name: String(data.user?.name || payload.username.trim()),
+        phone: String(data.user?.phone || payload.phone.trim()),
+        savedToRemote: Boolean(data.savedToSupabase),
       };
     },
   };
@@ -1408,8 +1446,14 @@ export const createPreviewRepository = (): QatraDataRepository => ({
   async createCampaign(payload) {
     return { ...payload, id: `cmp-${Date.now()}` };
   },
+  async fetchUsers() {
+    return [];
+  },
   async createUser(payload) {
     return { ...payload, id: `usr-${Date.now()}` };
+  },
+  async updateUserStatus() {
+    return;
   },
   async createArea(payload) {
     return { ...payload, id: `area-${Date.now()}` };

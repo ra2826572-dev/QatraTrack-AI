@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey;
 ALTER TABLE public.profiles ALTER COLUMN id SET DEFAULT gen_random_uuid();
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS auth_uid UUID;
+ALTER TABLE public.profiles ALTER COLUMN auth_uid DROP NOT NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT 'User';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'worker';
@@ -442,6 +443,116 @@ END;
 $$;
 
 GRANT EXECUTE ON FUNCTION public.save_signin_profile(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+-- Save / Update ANY user from Backend (/api/users) -> Sign Up, Post-Sign-In, Team Management, Settings
+CREATE OR REPLACE FUNCTION public.upsert_app_user(
+  p_email TEXT,
+  p_name TEXT,
+  p_role TEXT DEFAULT 'worker',
+  p_phone TEXT DEFAULT '',
+  p_assigned_area TEXT DEFAULT 'Unassigned',
+  p_status TEXT DEFAULT 'Active'
+)
+RETURNS public.profiles
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_email TEXT := lower(trim(coalesce(p_email, '')));
+  v_name TEXT := trim(coalesce(p_name, ''));
+  v_role TEXT := CASE WHEN p_role IN ('worker', 'supervisor', 'admin') THEN p_role ELSE 'worker' END;
+  v_phone TEXT := trim(coalesce(p_phone, ''));
+  v_area TEXT := coalesce(nullif(trim(coalesce(p_assigned_area, '')), ''), 'Unassigned');
+  v_status TEXT := CASE WHEN p_status IN ('Active', 'Inactive', 'On Leave') THEN p_status ELSE 'Active' END;
+  v_profile public.profiles;
+BEGIN
+  IF v_email = '' OR position('@' IN v_email) = 0 THEN
+    RAISE EXCEPTION 'Valid email address is required.';
+  END IF;
+  IF char_length(v_name) < 2 THEN
+    RAISE EXCEPTION 'Name / Username must be at least 2 characters.';
+  END IF;
+
+  UPDATE public.profiles
+  SET name = v_name,
+      role = v_role,
+      phone = v_phone,
+      assigned_area = v_area,
+      status = v_status,
+      profile_completed = (char_length(v_phone) >= 7),
+      last_active = now(),
+      updated_at = now()
+  WHERE lower(email) = v_email
+  RETURNING * INTO v_profile;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.profiles (
+      name, email, role, assigned_area, phone, profile_completed, status, last_active
+    )
+    VALUES (
+      v_name,
+      v_email,
+      v_role,
+      v_area,
+      v_phone,
+      (char_length(v_phone) >= 7),
+      v_status,
+      now()
+    )
+    RETURNING * INTO v_profile;
+  END IF;
+
+  INSERT INTO public.system_activity_logs (actor_id, actor_name, actor_role, action, target, outcome)
+  VALUES (
+    v_profile.id,
+    v_name,
+    v_role,
+    'Saved user profile to Supabase',
+    v_email,
+    'Success'
+  );
+
+  RETURN v_profile;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.upsert_app_user(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.list_all_profiles()
+RETURNS SETOF public.profiles
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT * FROM public.profiles ORDER BY created_at DESC;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.list_all_profiles() TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.update_app_user_status(
+  p_email TEXT,
+  p_status TEXT
+)
+RETURNS public.profiles
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_profile public.profiles;
+BEGIN
+  UPDATE public.profiles
+  SET status = CASE WHEN p_status IN ('Active', 'Inactive', 'On Leave') THEN p_status ELSE 'Active' END,
+      updated_at = now()
+  WHERE lower(email) = lower(trim(coalesce(p_email, '')))
+  RETURNING * INTO v_profile;
+
+  RETURN v_profile;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.update_app_user_status(TEXT, TEXT) TO anon, authenticated;
 
 -- 11. Triggers & RLS Helper Functions
 CREATE OR REPLACE FUNCTION public.touch_updated_at()
