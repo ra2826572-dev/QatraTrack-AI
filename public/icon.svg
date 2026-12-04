@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F2744"/>
+  <path d="M256 84C256 84 148 210 148 292C148 351.647 196.353 400 256 400C315.647 400 364 351.647 364 292C364 210 256 84 256 84Z" fill="#1D4ED8"/>
+  <path d="M256 122C256 122 178 220 178 288C178 331.078 212.922 366 256 366C299.078 366 334 331.078 334 288C334 220 256 122 256 122Z" fill="#3B82F6" fill-opacity="0.35"/>
+  <!-- Family/Child Protective Silhouette inside Drop -->
+  <circle cx="228" cy="252" r="18" fill="#FFFFFF"/>
+  <path d="M198 318C198 295.909 211.431 280 228 280C244.569 280 258 295.909 258 318V330H198V318Z" fill="#FFFFFF"/>
+  <circle cx="286" cy="268" r="14" fill="#DBEAFE"/>
+  <path d="M262 322C262 304.327 272.745 292 286 292C299.255 292 310 304.327 310 322V330H262V322Z" fill="#DBEAFE"/>
+</svg>

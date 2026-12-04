@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QatraTrack AI – Sign in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#0A2F3A; --water:#1B9DBF; --deep:#0E5A75; --foam:#EAF6F8; --coral:#E8604A;
+  --bg:#F5FAFB; --card:#FFFFFF; --text:#12323D; --muted:#5B7680; --line:#D5E5EA; --field:#FFFFFF; --err:#C2381F; --ok:#0F8A5F;
+  --hf:'Bricolage Grotesque','Trebuchet MS',sans-serif; --bf:'DM Sans','Segoe UI',Arial,sans-serif;
+  box-sizing:border-box; padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#071C24;--card:#0C2832;--text:#E4F3F6;--muted:#8FB0BA;--line:#1B4250;--field:#0A222B;--foam:#0F3340;--err:#FF8C78;--ok:#4FD3A0;--water:#3CC0E0}}
+:root[data-theme="dark"]{--bg:#071C24;--card:#0C2832;--text:#E4F3F6;--muted:#8FB0BA;--line:#1B4250;--field:#0A222B;--foam:#0F3340;--err:#FF8C78;--ok:#4FD3A0;--water:#3CC0E0}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--text);font-family:var(--bf);font-size:16px;line-height:1.5}
+.shell{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);min-height:100vh}
+/* brand panel */
+.brand{background:var(--ink);color:#EAF6F8;padding:40px 48px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}
+.logo{display:flex;align-items:center;gap:10px;font-family:var(--hf);font-weight:700;font-size:22px;letter-spacing:-.01em}
+.logo svg{width:30px;height:30px}
+.logo span{color:#7ADBF2}
+.brand h2{font-family:var(--hf);font-weight:700;font-size:clamp(28px,3.2vw,42px);line-height:1.1;letter-spacing:-.02em;margin:0 0 14px;max-width:14ch}
+.brand p{color:#A9CBD4;margin:0;max-width:34ch}
+.gauge{position:relative;width:min(300px,70%);aspect-ratio:1;margin:28px 0}
+.gauge svg{width:100%;height:100%;display:block}
+.gauge .read{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none}
+.read b{font-family:var(--hf);font-size:40px;line-height:1;letter-spacing:-.02em}
+.read small{color:#BFE3EC;font-size:14px;margin-top:4px}
+.wave1{animation:drift 7s linear infinite}
+.wave2{animation:drift 11s linear infinite reverse;opacity:.55}
+@keyframes drift{to{transform:translateX(-120px)}}
+.brand-foot{font-size:14px;color:#8DB3BE}
+/* form panel */
+.panel{display:flex;align-items:center;justify-content:center;padding:40px 24px;position:relative}
+.theme{position:absolute;top:20px;right:20px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:999px;padding:8px 14px;font:500 14px var(--bf);cursor:pointer}
+.box{width:100%;max-width:420px}
+.mlogo{display:none}
+.tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--foam);border-radius:12px;padding:4px;margin-bottom:28px}
+.tabs button{border:0;background:transparent;color:var(--muted);font:600 15px var(--bf);padding:10px;border-radius:9px;cursor:pointer}
+.tabs button[aria-selected="true"]{background:var(--card);color:var(--text);box-shadow:0 1px 3px rgba(10,47,58,.18)}
+h1{font-family:var(--hf);font-size:30px;line-height:1.15;letter-spacing:-.02em;margin:0 0 6px}
+.sub{color:var(--muted);margin:0 0 24px}
+.f{margin-bottom:16px}
+label{display:block;font-weight:500;font-size:14px;margin-bottom:6px}
+.in{position:relative}
+input[type=text],input[type=email],input[type=password]{width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:10px;background:var(--field);color:var(--text);font:400 16px var(--bf);transition:border-color .15s}
+input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--water);outline-offset:2px}
+input:focus{border-color:var(--water)}
+input[aria-invalid=true]{border-color:var(--err)}
+.eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--muted);font:500 13px var(--bf);padding:8px;cursor:pointer}
+.in input[type=password],.in input.pw{padding-right:64px}
+.err{color:var(--err);font-size:13px;margin-top:5px;min-height:0}
+.row{display:flex;justify-content:space-between;align-items:center;margin:4px 0 20px;font-size:14px}
+.chk{display:flex;gap:8px;align-items:flex-start;font-size:14px;font-weight:400;margin:0}
+.chk input{margin-top:3px;accent-color:var(--water);width:16px;height:16px}
+a{color:var(--water);font-weight:500}
+.btn{width:100%;border:0;border-radius:10px;padding:14px;background:var(--deep);color:#fff;font:600 16px var(--bf);cursor:pointer;transition:background .15s,transform .1s}
+.btn:hover{background:#0A4A62}
+.btn:active{transform:scale(.99)}
+.btn[disabled]{opacity:.6;cursor:wait}
+:root[data-theme="dark"] .btn,:root:not([data-theme="light"]) .btn{--x:0}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn{background:var(--water);color:#042029}:root:not([data-theme="light"]) .btn:hover{background:#63D0EA}}
+:root[data-theme="dark"] .btn{background:var(--water);color:#042029}
+.meter{display:flex;gap:4px;margin-top:8px}
+.meter i{flex:1;height:5px;border-radius:3px;background:var(--line)}
+.hint{font-size:13px;color:var(--muted);margin-top:5px}
+.swap{text-align:center;color:var(--muted);font-size:14px;margin-top:20px}
+.swap button{border:0;background:none;color:var(--water);font:600 14px var(--bf);cursor:pointer;padding:0}
+.done{text-align:center;padding:30px 0}
+.done svg{width:64px;height:64px;margin-bottom:12px}
+[hidden]{display:none!important}
+@media (max-width:860px){
+  .shell{grid-template-columns:1fr}
+  .brand{display:none}
+  .mlogo{display:flex;margin-bottom:24px;color:var(--text)}
+  .mlogo span{color:var(--water)}
+  .panel{align-items:flex-start;padding-top:72px}
+}
+@media (prefers-reduced-motion:reduce){.wave1,.wave2{animation:none}*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="brand">
+    <div class="logo">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2C16 2 6 13.5 6 20a10 10 0 0 0 20 0C26 13.5 16 2 16 2z" fill="#7ADBF2"/><path d="M11 20.5a5 5 0 0 0 5 5" stroke="#0A2F3A" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+      Qatra<span>Track</span>&nbsp;AI
+    </div>
+    <div>
+      <h2>Every drop, counted.</h2>
+      <p>Track daily water use, spot waste early, and get clear AI suggestions to save more.</p>
+      <div class="gauge" role="img" aria-label="Sample gauge showing 1,850 of 2,500 millilitres">
+        <svg viewBox="0 0 300 300">
+          <defs><clipPath id="c"><circle cx="150" cy="150" r="128"/></clipPath></defs>
+          <circle cx="150" cy="150" r="140" fill="none" stroke="#1B4250" stroke-width="3"/>
+          <circle cx="150" cy="150" r="128" fill="#0E3A49"/>
+          <g clip-path="url(#c)">
+            <g class="wave2"><path d="M-120 120 q30 -16 60 0 t60 0 t60 0 t60 0 t60 0 t60 0 t60 0 t60 0 V320 H-120z" fill="#3CC0E0"/></g>
+            <g class="wave1"><path d="M-120 132 q30 -16 60 0 t60 0 t60 0 t60 0 t60 0 t60 0 t60 0 t60 0 V320 H-120z" fill="#1B9DBF"/></g>
+          </g>
+        </svg>
+        <div class="read"><b>1,850</b><small>of 2,500 ml today</small></div>
+      </div>
+    </div>
+    <div class="brand-foot">© 2026 QatraTrack AI</div>
+  </aside>
+
+  <main class="panel">
+    <button class="theme" id="theme" type="button" aria-label="Switch colour theme">Theme</button>
+    <div class="box">
+      <div class="logo mlogo">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2C16 2 6 13.5 6 20a10 10 0 0 0 20 0C26 13.5 16 2 16 2z" fill="#1B9DBF"/></svg>
+        Qatra<span>Track</span>&nbsp;AI
+      </div>
+      <div class="tabs" role="tablist">
+        <button role="tab" id="t-in" aria-selected="true" aria-controls="p-in" type="button">Sign in</button>
+        <button role="tab" id="t-up" aria-selected="false" aria-controls="p-up" type="button">Sign up</button>
+      </div>
+
+      <section id="p-in" role="tabpanel" aria-labelledby="t-in">
+        <h1>Welcome back</h1>
+        <p class="sub">Sign in to see today’s water use.</p>
+        <form id="f-in" novalidate>
+          <div class="f"><label for="i-email">Email</label><input id="i-email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com"><div class="err" data-for="i-email"></div></div>
+          <div class="f"><label for="i-pass">Password</label><div class="in"><input id="i-pass" type="password" autocomplete="current-password" placeholder="Your password"><button class="eye" type="button" data-eye="i-pass">Show</button></div><div class="err" data-for="i-pass"></div></div>
+          <div class="row"><label class="chk"><input type="checkbox" id="i-rem"> Keep me signed in</label><a href="#forgot" id="forgot">Forgot password?</a></div>
+          <button class="btn" type="submit">Sign in</button>
+        </form>
+        <p class="swap">New to QatraTrack AI? <button type="button" data-go="signup">Create an account</button></p>
+      </section>
+
+      <section id="p-up" role="tabpanel" aria-labelledby="t-up" hidden>
+        <h1>Create your account</h1>
+        <p class="sub">Start tracking every drop in a minute.</p>
+        <form id="f-up" novalidate>
+          <div class="f"><label for="u-name">Full name</label><input id="u-name" type="text" autocomplete="name" placeholder="Your full name"><div class="err" data-for="u-name"></div></div>
+          <div class="f"><label for="u-email">Email</label><input id="u-email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com"><div class="err" data-for="u-email"></div></div>
+          <div class="f"><label for="u-pass">Password</label><div class="in"><input id="u-pass" type="password" autocomplete="new-password" placeholder="At least 8 characters"><button class="eye" type="button" data-eye="u-pass">Show</button></div>
+            <div class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="hint" id="strength">Use 8+ characters with a number and a capital letter.</div><div class="err" data-for="u-pass"></div></div>
+          <div class="f"><label for="u-conf">Confirm password</label><div class="in"><input id="u-conf" type="password" autocomplete="new-password" placeholder="Repeat your password"><button class="eye" type="button" data-eye="u-conf">Show</button></div><div class="err" data-for="u-conf"></div></div>
+          <div class="f"><label class="chk"><input type="checkbox" id="u-terms"> <span>I agree to the <a href="#terms">Terms</a> and <a href="#privacy">Privacy Policy</a>.</span></label><div class="err" data-for="u-terms"></div></div>
+          <button class="btn" type="submit">Create account</button>
+        </form>
+        <p class="swap">Already have an account? <button type="button" data-go="signin">Sign in</button></p>
+      </section>
+
+      <section id="p-done" class="done" hidden aria-live="polite">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="var(--foam)"/><path d="M20 33l8 8 16-18" stroke="var(--ok)" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <h1 id="done-t">You’re in</h1>
+        <p class="sub" id="done-s"></p>
+        <button class="btn" id="back" type="button">Back to sign in</button>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+(function(){
+  var $=function(s,r){return (r||document).querySelector(s)}, $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+  var users=[]; // demo only: kept in memory. Connect a real backend for production.
+  var pIn=$('#p-in'),pUp=$('#p-up'),pDone=$('#p-done'),tIn=$('#t-in'),tUp=$('#t-up'),tabs=$('.tabs');
+
+  function show(view){
+    pIn.hidden=view!=='signin'; pUp.hidden=view!=='signup'; pDone.hidden=view!=='done';
+    tabs.hidden=view==='done';
+    tIn.setAttribute('aria-selected',view==='signin'); tUp.setAttribute('aria-selected',view==='signup');
+    document.title='QatraTrack AI – '+(view==='signup'?'Sign up':view==='done'?'Welcome':'Sign in');
+    if(view!=='done'){try{history.replaceState(null,'','#'+view)}catch(e){}}
+  }
+  function fromHash(){var h=location.hash.replace('#','');show(h==='signup'?'signup':'signin')}
+  window.addEventListener('hashchange',fromHash); fromHash();
+  tIn.onclick=function(){show('signin')}; tUp.onclick=function(){show('signup')};
+  $$('[data-go]').forEach(function(b){b.onclick=function(){show(b.dataset.go);window.scrollTo(0,0)}});
+  $('#back').onclick=function(){show('signin')};
+  ['forgot'].forEach(function(id){$('#'+id).onclick=function(e){e.preventDefault();var m=$('#i-email').value.trim();setErr('i-email',/^\S+@\S+\.\S+$/.test(m)?'':'Enter your email first, then select Forgot password.');if(/^\S+@\S+\.\S+$/.test(m)){alert('Demo: a reset link would be sent to '+m)}}});
+  $$('a[href="#terms"],a[href="#privacy"]').forEach(function(a){a.onclick=function(e){e.preventDefault()}});
+
+  $$('[data-eye]').forEach(function(b){b.onclick=function(){var i=$('#'+b.dataset.eye);var h=i.type==='password';i.type=h?'text':'password';b.textContent=h?'Hide':'Show'}});
+
+  function setErr(id,msg){var i=$('#'+id),e=$('[data-for="'+id+'"]');if(e)e.textContent=msg||'';if(i.type!=='checkbox'){i.setAttribute('aria-invalid',msg?'true':'false')}if(msg){i.setAttribute('aria-describedby','')}}
+  var emailRe=/^\S+@\S+\.\S+$/;
+
+  function score(p){var s=0;if(p.length>=8)s++;if(/[A-Z]/.test(p))s++;if(/[0-9]/.test(p))s++;if(/[^A-Za-z0-9]/.test(p)||p.length>=12)s++;return s}
+  $('#u-pass').addEventListener('input',function(){
+    var s=score(this.value),bars=$$('.meter i'),cols=['#C2381F','#E8604A','#E0A82E','#0F8A5F'];
+    bars.forEach(function(b,i){b.style.background=i<s?cols[s-1]:''});
+    $('#strength').textContent=this.value?['Too weak','Weak','Good','Strong'][Math.max(s-1,0)]+(s<3?' – add a number, capital letter or symbol.':'.'):'Use 8+ characters with a number and a capital letter.';
+  });
+
+  function busy(form,fn){var b=$('.btn',form),t=b.textContent;b.disabled=true;b.textContent='Please wait…';setTimeout(function(){b.disabled=false;b.textContent=t;fn()},700)}
+
+  $('#f-in').addEventListener('submit',function(e){
+    e.preventDefault();var em=$('#i-email').value.trim(),pw=$('#i-pass').value,ok=true;
+    setErr('i-email',emailRe.test(em)?'':'Enter a valid email address.');if(!emailRe.test(em))ok=false;
+    setErr('i-pass',pw?'':'Enter your password.');if(!pw)ok=false;
+    if(!ok)return;
+    busy(this,function(){
+      var u=users.filter(function(x){return x.email===em.toLowerCase()})[0];
+      if(users.length&&(!u||u.pass!==pw)){setErr('i-pass','Email or password is incorrect.');return}
+      $('#done-t').textContent='Signed in';
+      $('#done-s').textContent='Welcome back'+(u?', '+u.name.split(' ')[0]:'')+'. Your dashboard is ready.';
+      show('done');
+    });
+  });
+
+  $('#f-up').addEventListener('submit',function(e){
+    e.preventDefault();var n=$('#u-name').value.trim(),em=$('#u-email').value.trim().toLowerCase(),pw=$('#u-pass').value,cf=$('#u-conf').value,ok=true;
+    function chk(id,bad,msg){setErr(id,bad?msg:'');if(bad)ok=false}
+    chk('u-name',n.length<2,'Enter your full name.');
+    chk('u-email',!emailRe.test(em),'Enter a valid email address.');
+    chk('u-pass',pw.length<8||!/[0-9]/.test(pw)||!/[A-Z]/.test(pw),'Use at least 8 characters, with a number and a capital letter.');
+    chk('u-conf',cf!==pw||!cf,'Passwords do not match.');
+    chk('u-terms',!$('#u-terms').checked,'Accept the Terms to continue.');
+    if(!ok)return;
+    if(users.some(function(x){return x.email===em})){setErr('u-email','An account with this email already exists. Sign in instead.');return}
+    busy(this,function(){
+      users.push({name:n,email:em,pass:pw});
+      $('#done-t').textContent='Account created';
+      $('#done-s').textContent='Welcome, '+n.split(' ')[0]+'. Sign in to start tracking.';
+      show('done');
+    });
+  });
+
+  // theme toggle (per-visit only)
+  var root=document.documentElement,tb=$('#theme');
+  tb.onclick=function(){var dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;root.dataset.theme=dark?'light':'dark'};
+})();
+</script>
+</body>
+</html>

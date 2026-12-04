@@ -1,0 +1,1633 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
+import {
+  ASSET_PATHS,
+  INITIAL_AREAS,
+  INITIAL_CAMPAIGNS,
+  INITIAL_CHILDREN,
+  INITIAL_FOLLOWUPS,
+  INITIAL_HOUSEHOLDS,
+  INITIAL_LOGS,
+  INITIAL_NOTIFICATIONS,
+  INITIAL_USERS,
+  INITIAL_VISITS,
+  ROLE_PERMISSION_MATRIX,
+} from '../data/mockData';
+import {
+  AppNavView,
+  AreaSector,
+  Campaign,
+  ChildRecord,
+  FieldVisit,
+  FollowUpHistoryEntry,
+  FollowUpStatus,
+  FollowUpTask,
+  Household,
+  LanguageCode,
+  NotificationItem,
+  RolePermissionMatrix,
+  SystemActivityLog,
+  ThemePreference,
+  UserAccount,
+  UserRole,
+  VisitStatus,
+} from '../types/qatra';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import {
+  buildFollowUpFromVisit,
+  canUserAccessFollowUp,
+  canUserArchiveHouseholds,
+  canUserCorrectVisit,
+  canUserManageFollowUps,
+  canUserManageHouseholds,
+  canUserRecordVisitForHousehold,
+  createDataRepository,
+  findDuplicateVisit,
+  getAuthorizedFollowUpsForUser,
+  getAuthorizedHouseholdsForUser,
+  getAuthorizedVisitsForUser,
+  getTodayIsoDate,
+  isSupabaseConfigured,
+  isVisitEligibleForFollowUp,
+  resolveFollowUpStatus,
+} from '../services/dataService';
+import { loadWorkspaceState, saveWorkspaceState } from '../services/indexedDbStore';
+import { LoginPage } from './LoginPage';
+import { AppShell } from './AppShell';
+import { WorkerDashboard } from './dashboards/WorkerDashboard';
+import { SupervisorDashboard } from './dashboards/SupervisorDashboard';
+import { AdminDashboard } from './dashboards/AdminDashboard';
+import { HouseholdsView } from './modules/HouseholdsView';
+import { FieldVisitsView } from './modules/FieldVisitsView';
+import { FollowUpSaveUpdatePayload, FollowUpsView } from './modules/FollowUpsView';
+import { ChildRecordsView } from './modules/ChildRecordsView';
+import { AdminModulesView } from './modules/AdminModulesView';
+import { ReportsAnalyticsView } from './modules/ReportsAnalyticsView';
+import { NotificationsView } from './modules/NotificationsView';
+import { OfflineSyncView } from './modules/OfflineSyncView';
+import { SettingsView } from './modules/SettingsView';
+import { ModalShell } from './ui/CommonUI';
+
+const dataRepository = createDataRepository();
+
+export default function QatraApp() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [activeRole, setActiveRole] = useState<UserRole>('supervisor');
+  const [activeView, setActiveView] = useState<AppNavView>('dashboard');
+  const [language, setLanguage] = useState<LanguageCode>('en');
+  const [theme, setTheme] = useState<ThemePreference>('light');
+
+  const [users, setUsers] = useState<UserAccount[]>(INITIAL_USERS);
+  const [households, setHouseholds] = useState<Household[]>(INITIAL_HOUSEHOLDS);
+  const [childrenRecords, setChildrenRecords] = useState<ChildRecord[]>(INITIAL_CHILDREN);
+  const [visits, setVisits] = useState<FieldVisit[]>(INITIAL_VISITS);
+  const [followUps, setFollowUps] = useState<FollowUpTask[]>(INITIAL_FOLLOWUPS);
+  const [campaigns, setCampaigns] = useState<Campaign[]>(INITIAL_CAMPAIGNS);
+  const [areas, setAreas] = useState<AreaSector[]>(INITIAL_AREAS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [logs, setLogs] = useState<SystemActivityLog[]>(INITIAL_LOGS);
+  const [roleMatrix, setRoleMatrix] = useState<RolePermissionMatrix[]>(ROLE_PERMISSION_MATRIX);
+
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [campaignDateFilter, setCampaignDateFilter] = useState('all');
+  const [preselectedHouseholdId, setPreselectedHouseholdId] = useState<string | undefined>(
+    undefined
+  );
+  const [selectedHouseholdModal, setSelectedHouseholdModal] = useState<Household | null>(null);
+  const [openAddChildTrigger, setOpenAddChildTrigger] = useState(false);
+  const [showQuickFollowUpModal, setShowQuickFollowUpModal] = useState(false);
+  const [fuHouseholdId, setFuHouseholdId] = useState(INITIAL_HOUSEHOLDS[0]?.id || '');
+  const [fuDueDate, setFuDueDate] = useState(getTodayIsoDate());
+  const [fuReason, setFuReason] = useState('Follow-up visit required');
+
+  const [lastSyncedAt, setLastSyncedAt] = useState('Not synced yet');
+  const [toast, setToast] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
+
+  const { isOnline, simulatedOffline, setSimulatedOffline } = useOnlineStatus();
+
+  // Clean up any legacy Vite PWA Service Worker / CacheStorage entries on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if ('serviceWorker' in navigator) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+    }
+    if ('caches' in window) {
+      void caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {});
+    }
+  }, []);
+
+  // Hydrate persisted IndexedDB state cleanly on startup
+  useEffect(() => {
+    let active = true;
+    const hydrate = async () => {
+      try {
+        const saved = await loadWorkspaceState();
+        if (!active) return;
+        if (saved && typeof saved === 'object') {
+          if (Array.isArray(saved.users) && saved.users.length > 0) {
+            setUsers(saved.users.filter(Boolean));
+          }
+          if (Array.isArray(saved.campaigns)) setCampaigns(saved.campaigns.filter(Boolean));
+          if (Array.isArray(saved.areas)) setAreas(saved.areas.filter(Boolean));
+          if (Array.isArray(saved.households)) setHouseholds(saved.households.filter(Boolean));
+          if (Array.isArray(saved.childrenRecords)) {
+            setChildrenRecords(saved.childrenRecords.filter(Boolean));
+          }
+          if (Array.isArray(saved.visits)) setVisits(saved.visits.filter(Boolean));
+          if (Array.isArray(saved.followUps)) {
+            setFollowUps(
+              saved.followUps
+                .filter((f): f is FollowUpTask => Boolean(f && typeof f === 'object' && f.id))
+                .map((f) => ({
+                  ...f,
+                  status: resolveFollowUpStatus(f),
+                }))
+            );
+          }
+          if (Array.isArray(saved.logs)) setLogs(saved.logs.filter(Boolean));
+          if (Array.isArray(saved.notifications)) {
+            setNotifications(saved.notifications.filter(Boolean));
+          }
+          if (Array.isArray(saved.roleMatrix) && saved.roleMatrix.length > 0) {
+            setRoleMatrix(saved.roleMatrix.filter(Boolean));
+          }
+        }
+      } finally {
+        if (active) setHydrated(true);
+      }
+    };
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load remote Supabase workspace records only after user authentication
+  useEffect(() => {
+    if (!hydrated || !isAuthenticated || !isOnline || !isSupabaseConfigured()) return;
+    let active = true;
+    const loadRemote = async () => {
+      try {
+        const remoteHouseholds = await dataRepository.fetchHouseholds();
+        if (!active) return;
+        if (Array.isArray(remoteHouseholds)) {
+          setHouseholds(remoteHouseholds);
+        }
+        const [remoteVisits, remoteFollowUps] = await Promise.all([
+          dataRepository.fetchVisits(),
+          dataRepository.fetchFollowUps(),
+        ]);
+        if (!active) return;
+        if (Array.isArray(remoteVisits)) {
+          setVisits(remoteVisits);
+        }
+        if (Array.isArray(remoteFollowUps)) {
+          setFollowUps(remoteFollowUps);
+        }
+      } catch {
+        // Keep local IndexedDB records if remote tables are not yet provisioned or unreachable
+      }
+    };
+    void loadRemote();
+    return () => {
+      active = false;
+    };
+  }, [hydrated, isAuthenticated, isOnline]);
+
+  // Persist workspace updates to IndexedDB cleanly
+  useEffect(() => {
+    if (!hydrated) return;
+    void saveWorkspaceState({
+      users,
+      campaigns,
+      areas,
+      households,
+      childrenRecords,
+      visits,
+      followUps,
+      logs,
+      notifications,
+      roleMatrix,
+    });
+  }, [
+    hydrated,
+    users,
+    campaigns,
+    areas,
+    households,
+    childrenRecords,
+    visits,
+    followUps,
+    logs,
+    notifications,
+    roleMatrix,
+  ]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 3200);
+  };
+
+  const [activeUserEmail, setActiveUserEmail] = useState<string>('');
+
+  const currentUser: UserAccount =
+    users.find((u) => activeUserEmail && u.email.toLowerCase() === activeUserEmail.toLowerCase()) ||
+    users.find((u) => u.role === activeRole) || {
+      id: `session-${activeRole}`,
+      name:
+        activeRole === 'worker'
+          ? 'Field Worker'
+          : activeRole === 'supervisor'
+          ? 'Area Supervisor'
+          : 'System Administrator',
+      email: activeUserEmail || `${activeRole}@gmail.com`,
+      role: activeRole,
+      assignedArea: 'Unassigned',
+      phone: '',
+      avatarUrl:
+        activeRole === 'admin'
+          ? ASSET_PATHS.avatarAdmin
+          : activeRole === 'supervisor'
+          ? ASSET_PATHS.avatarSupervisor
+          : ASSET_PATHS.avatarWorker,
+      status: 'Active',
+      lastActive: 'Current session',
+    };
+
+  // Automatically create missing follow-up tasks from real eligible field visits (never duplicates)
+  useEffect(() => {
+    if (!hydrated || visits.length === 0) return;
+
+    const existingSourceIds = new Set(followUps.map((f) => f.sourceVisitId).filter(Boolean));
+    const openHouseholdIds = new Set(
+      followUps.filter((f) => f.status !== 'Completed').map((f) => f.householdId)
+    );
+
+    const tasksToCreate: FollowUpTask[] = [];
+    for (const v of visits) {
+      if (!isVisitEligibleForFollowUp(v)) continue;
+      if (existingSourceIds.has(v.id)) continue;
+      if (openHouseholdIds.has(v.householdId)) continue;
+      const hasNewerVisit = visits.some(
+        (other) => other.householdId === v.householdId && other.visitDate > v.visitDate
+      );
+      if (hasNewerVisit) continue;
+
+      const hh = households.find((h) => h.id === v.householdId);
+      const draft = buildFollowUpFromVisit(v, currentUser, hh);
+      const created: FollowUpTask = {
+        ...draft,
+        id: `fu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        synced: !isSupabaseConfigured() ? isOnline : false,
+      };
+      tasksToCreate.push(created);
+      existingSourceIds.add(v.id);
+      openHouseholdIds.add(v.householdId);
+    }
+
+    if (tasksToCreate.length > 0) {
+      setFollowUps((prev) => [...tasksToCreate, ...prev]);
+    }
+  }, [hydrated, visits, followUps, households, currentUser, isOnline]);
+
+  // Automatically create real notifications ONLY for real Due Today or Overdue follow-up tasks
+  useEffect(() => {
+    if (!hydrated) return;
+    const todayStr = getTodayIsoDate();
+
+    const dueOrOverdue = followUps
+      .map((f) => ({ ...f, status: resolveFollowUpStatus(f, todayStr) }))
+      .filter((f) => f.status === 'Due Today' || f.status === 'Overdue');
+
+    if (dueOrOverdue.length === 0) return;
+
+    setNotifications((prev) => {
+      let changed = false;
+      const next = [...prev];
+
+      for (const task of dueOrOverdue) {
+        const expectedTitle =
+          task.status === 'Overdue'
+            ? `Overdue Follow-up · ${task.householdCode}`
+            : `Follow-up Due Today · ${task.householdCode}`;
+        const alreadyExists = next.some(
+          (n) =>
+            n.category === 'followup' &&
+            n.relatedFollowUpId === task.id &&
+            n.title === expectedTitle
+        );
+        if (!alreadyExists) {
+          changed = true;
+          next.unshift({
+            id: `notif-fu-${task.id}-${task.status === 'Overdue' ? 'overdue' : task.dueDate}`,
+            category: 'followup',
+            title: expectedTitle,
+            message: `${task.headOfHousehold || task.householdCode} (${task.assignedArea}) — ${task.reason}. Scheduled revisit: ${task.dueDate}.`,
+            timestamp: `${todayStr} · Active Alert`,
+            read: false,
+            sender: 'Follow-up Scheduler',
+            actionView: 'followups',
+            relatedFollowUpId: task.id,
+          });
+        }
+      }
+
+      return changed ? next : prev;
+    });
+  }, [hydrated, followUps]);
+
+  const isAutoSyncingRef = useRef(false);
+
+  // Automatically synchronize pending IndexedDB offline visits & follow-up updates when internet returns
+  useEffect(() => {
+    if (!hydrated || !isOnline || isAutoSyncingRef.current) return;
+    const pendingVisitsCount = visits.filter((v) => !v.synced).length;
+    const pendingFollowUpsCount = followUps.filter((f) => f.synced === false).length;
+    if (pendingVisitsCount === 0 && pendingFollowUpsCount === 0) return;
+
+    isAutoSyncingRef.current = true;
+    const runAutoSync = async () => {
+      try {
+        const result = await dataRepository.syncPendingRecords(visits, followUps);
+        if (result.syncedVisitsCount > 0) {
+          setVisits((prev) => prev.map((v) => ({ ...v, synced: true })));
+        }
+        if (result.syncedFollowUpsCount > 0) {
+          setFollowUps((prev) =>
+            prev.map((f) =>
+              f.synced === false ? { ...f, synced: true, pendingSyncAction: undefined } : f
+            )
+          );
+        }
+        setLastSyncedAt(`Today, ${result.syncedAt}`);
+        setLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            timestamp: new Date().toLocaleString(),
+            actorName: currentUser.name,
+            actorRole: currentUser.role,
+            action: `Auto-synced ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s)`,
+            target: 'IndexedDB Offline Queue',
+            outcome: 'Success',
+          },
+          ...prev,
+        ]);
+        showToast(
+          `Internet restored: ${result.syncedCount} pending offline record(s) synchronized automatically.`
+        );
+      } catch {
+        setLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            timestamp: new Date().toLocaleString(),
+            actorName: currentUser.name,
+            actorRole: currentUser.role,
+            action: 'Automatic offline sync failed',
+            target: 'IndexedDB Offline Queue',
+            outcome: 'Warning',
+          },
+          ...prev,
+        ]);
+      } finally {
+        isAutoSyncingRef.current = false;
+      }
+    };
+    void runAutoSync();
+  }, [hydrated, isOnline, visits, followUps, currentUser.name, currentUser.role]);
+
+  // Apply Dark / Light theme cleanly
+  useEffect(() => {
+    const root = document.documentElement;
+    const prefersDark =
+      window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const shouldDark = theme === 'dark' || (theme === 'system' && prefersDark);
+    root.classList.toggle('dark', shouldDark);
+  }, [theme]);
+
+  const handleLogin = (role: UserRole, email: string) => {
+    setActiveRole(role);
+    setActiveUserEmail(email);
+    setActiveView('dashboard');
+    setIsAuthenticated(true);
+    showToast(
+      `Signed in as ${
+        role === 'worker'
+          ? 'Field Worker'
+          : role === 'supervisor'
+          ? 'Area Supervisor'
+          : 'Program Administrator'
+      }.`
+    );
+  };
+
+  const handleAddHousehold = async (payload: Omit<Household, 'id'>) => {
+    if (!canUserManageHouseholds(currentUser, roleMatrix)) {
+      showToast('Permission denied: your role cannot add households.');
+      return;
+    }
+
+    let createdHH: Household = { ...payload, id: `hh-${Date.now()}` };
+    if (isSupabaseConfigured()) {
+      try {
+        createdHH = await dataRepository.createHousehold(payload);
+      } catch {
+        showToast('Unable to save household to remote PostgreSQL.');
+        return;
+      }
+    }
+
+    setHouseholds((prev) => [createdHH, ...prev]);
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Registered new household',
+        target: createdHH.householdCode,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+    showToast(`Household ${createdHH.householdCode} saved.`);
+  };
+
+  const handleEditHousehold = async (id: string, patch: Partial<Household>) => {
+    if (!canUserManageHouseholds(currentUser, roleMatrix)) {
+      showToast('Permission denied: your role cannot edit households.');
+      return;
+    }
+
+    const existing = authorizedHouseholds.find((h) => h.id === id);
+    if (!existing) {
+      showToast('Access denied: household is outside your authorized scope.');
+      return;
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        await dataRepository.updateHousehold(id, patch);
+      } catch {
+        showToast('Unable to update household in remote PostgreSQL.');
+        return;
+      }
+    }
+
+    setHouseholds((prev) =>
+      prev.map((h) =>
+        h.id === id ? { ...h, ...patch, updatedAt: new Date().toISOString() } : h
+      )
+    );
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Updated household record',
+        target: existing.householdCode,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+    showToast(`Household ${existing.householdCode} updated.`);
+  };
+
+  const handleArchiveHousehold = async (id: string) => {
+    if (!canUserArchiveHouseholds(currentUser, roleMatrix)) {
+      showToast('Permission denied: only Supervisors or Admins can archive households.');
+      return;
+    }
+
+    const existing = households.find((h) => h.id === id);
+    if (!existing) return;
+
+    if (isSupabaseConfigured()) {
+      try {
+        await dataRepository.archiveHousehold(id, currentUser.id);
+      } catch {
+        showToast('Unable to archive household in remote PostgreSQL.');
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    setHouseholds((prev) =>
+      prev.map((h) =>
+        h.id === id
+          ? {
+              ...h,
+              archived: true,
+              archivedAt: nowIso,
+              archivedBy: currentUser.name,
+              updatedAt: nowIso,
+            }
+          : h
+      )
+    );
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Archived household record',
+        target: existing.householdCode,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+    showToast(`Household ${existing.householdCode} archived.`);
+  };
+
+  const handleRestoreHousehold = async (id: string) => {
+    if (!canUserArchiveHouseholds(currentUser, roleMatrix)) {
+      showToast('Permission denied: only Supervisors or Admins can restore households.');
+      return;
+    }
+
+    const existing = households.find((h) => h.id === id);
+    if (!existing) return;
+
+    if (isSupabaseConfigured()) {
+      try {
+        await dataRepository.restoreHousehold(id);
+      } catch {
+        showToast('Unable to restore household in remote PostgreSQL.');
+        return;
+      }
+    }
+
+    setHouseholds((prev) =>
+      prev.map((h) =>
+        h.id === id
+          ? {
+              ...h,
+              archived: false,
+              archivedAt: undefined,
+              archivedBy: undefined,
+              updatedAt: new Date().toISOString(),
+            }
+          : h
+      )
+    );
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Restored household record',
+        target: existing.householdCode,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+    showToast(`Household ${existing.householdCode} restored.`);
+  };
+
+  const handleSaveVisit = async (payload: Omit<FieldVisit, 'id'>): Promise<boolean> => {
+    const targetHousehold = households.find((h) => h.id === payload.householdId);
+
+    if (!canUserRecordVisitForHousehold(currentUser, roleMatrix, targetHousehold)) {
+      setLogs((prev) => [
+        {
+          id: `log-${Date.now()}`,
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: 'Blocked unauthorized visit submission',
+          target: payload.householdCode || payload.householdId,
+          outcome: 'Blocked',
+        },
+        ...prev,
+      ]);
+      showToast('Permission denied: you can only record visits for assigned households.');
+      return false;
+    }
+
+    const dup = findDuplicateVisit(
+      visits,
+      payload.householdId,
+      payload.campaignId,
+      payload.visitDate
+    );
+    if (dup) {
+      setLogs((prev) => [
+        {
+          id: `log-${Date.now()}`,
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: 'Blocked duplicate visit submission',
+          target: `${payload.householdCode} (${payload.visitDate})`,
+          outcome: 'Blocked',
+        },
+        ...prev,
+      ]);
+      showToast(`Duplicate visit blocked for ${payload.householdCode} on ${payload.visitDate}.`);
+      return false;
+    }
+
+    let newVisit: FieldVisit = { ...payload, id: `vis-${Date.now()}`, synced: isOnline };
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        newVisit = await dataRepository.recordVisit(payload);
+      } catch {
+        newVisit = { ...payload, id: `vis-${Date.now()}`, synced: false };
+      }
+    }
+
+    setVisits((prev) => [newVisit, ...prev]);
+
+    const mappedHouseholdStatus: VisitStatus =
+      payload.outcomeStatus === 'Household Closed'
+        ? 'Locked Home'
+        : payload.outcomeStatus === 'Revisit Required'
+        ? 'Revisit Required'
+        : payload.verifiedStatus === 'Verified Vaccinated'
+        ? 'Completed'
+        : payload.missedReason?.includes('Locked')
+        ? 'Locked Home'
+        : payload.missedReason?.includes('Refusal')
+        ? 'Refusal Logged'
+        : 'Revisit Required';
+
+    const visitCreatesFollowUp = isVisitEligibleForFollowUp(newVisit);
+    let createdFollowUp: FollowUpTask | null = null;
+
+    if (visitCreatesFollowUp) {
+      const existingOpenForHousehold = followUps.find(
+        (f) => f.householdId === payload.householdId && f.status !== 'Completed'
+      );
+      if (!existingOpenForHousehold) {
+        const draftFu = buildFollowUpFromVisit(newVisit, currentUser, targetHousehold);
+        let persistedFu: FollowUpTask = {
+          ...draftFu,
+          id: `fu-${Date.now()}`,
+          synced: isOnline,
+          pendingSyncAction: isOnline ? undefined : 'create',
+        };
+        if (isOnline && isSupabaseConfigured()) {
+          try {
+            persistedFu = await dataRepository.createFollowUp(draftFu);
+          } catch {
+            persistedFu = {
+              ...draftFu,
+              id: `fu-${Date.now()}`,
+              synced: false,
+              pendingSyncAction: 'create',
+            };
+          }
+        }
+        createdFollowUp = persistedFu;
+        setFollowUps((prev) => [persistedFu, ...prev]);
+      }
+    }
+
+    setHouseholds((prev) =>
+      prev.map((h) => {
+        if (h.id !== payload.householdId) return h;
+        return {
+          ...h,
+          lastVisitDate: payload.visitDate,
+          visitStatus: mappedHouseholdStatus,
+          followUpStatus: createdFollowUp
+            ? createdFollowUp.status
+            : payload.followUpRequired
+            ? 'Pending'
+            : h.followUpStatus,
+          followUpDate: createdFollowUp ? createdFollowUp.dueDate : payload.followUpDate,
+          updatedAt: new Date().toISOString(),
+        };
+      })
+    );
+
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: newVisit.synced
+          ? `Recorded household visit (${payload.outcomeStatus || payload.verifiedStatus})${
+              createdFollowUp ? ' · Auto-created follow-up' : ''
+            }`
+          : `Saved offline visit to IndexedDB queue (${payload.outcomeStatus || payload.verifiedStatus})`,
+        target: payload.householdCode,
+        outcome: newVisit.synced ? 'Success' : 'Warning',
+      },
+      ...prev,
+    ]);
+
+    showToast(
+      newVisit.synced
+        ? `Visit saved for ${payload.householdCode}${createdFollowUp ? ' (Follow-up scheduled).' : '.'}`
+        : `Offline visit queued in IndexedDB for ${payload.householdCode}.`
+    );
+    return true;
+  };
+
+  const handleCorrectVisit = async (
+    id: string,
+    patch: Partial<FieldVisit>,
+    reason: string
+  ): Promise<boolean> => {
+    const existing = visits.find((v) => v.id === id);
+    if (!existing) return false;
+
+    if (!canUserCorrectVisit(currentUser, roleMatrix, existing, authorizedHouseholds)) {
+      setLogs((prev) => [
+        {
+          id: `log-${Date.now()}`,
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: 'Blocked unauthorized visit correction',
+          target: existing.householdCode,
+          outcome: 'Blocked',
+        },
+        ...prev,
+      ]);
+      showToast('Permission denied: you are not authorized to correct this visit.');
+      return false;
+    }
+
+    if (reason.trim().length < 3) {
+      showToast('A correction reason is required.');
+      return false;
+    }
+
+    const dupOnCorrection = findDuplicateVisit(
+      visits,
+      existing.householdId,
+      patch.campaignId || existing.campaignId,
+      patch.visitDate || existing.visitDate,
+      id
+    );
+    if (dupOnCorrection) {
+      showToast('Duplicate visit blocked: another visit already exists for that campaign and date.');
+      return false;
+    }
+
+    const updatedPatch: Partial<FieldVisit> = {
+      ...patch,
+      correctedBy: currentUser.name,
+      correctionReason: reason.trim(),
+      updatedAt: new Date().toISOString(),
+      synced: isOnline,
+    };
+
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        await dataRepository.updateVisit(id, updatedPatch);
+      } catch {
+        updatedPatch.synced = false;
+      }
+    }
+
+    const mergedVisit: FieldVisit = { ...existing, ...updatedPatch };
+    setVisits((prev) => prev.map((v) => (v.id === id ? mergedVisit : v)));
+
+    const mappedHouseholdStatus: VisitStatus =
+      updatedPatch.outcomeStatus === 'Household Closed'
+        ? 'Locked Home'
+        : updatedPatch.outcomeStatus === 'Revisit Required'
+        ? 'Revisit Required'
+        : updatedPatch.verifiedStatus === 'Verified Vaccinated'
+        ? 'Completed'
+        : updatedPatch.missedReason?.includes('Locked')
+        ? 'Locked Home'
+        : updatedPatch.missedReason?.includes('Refusal')
+        ? 'Refusal Logged'
+        : 'Revisit Required';
+
+    setHouseholds((prev) =>
+      prev.map((h) =>
+        h.id === existing.householdId
+          ? {
+              ...h,
+              lastVisitDate: updatedPatch.visitDate || h.lastVisitDate,
+              visitStatus: mappedHouseholdStatus,
+              followUpStatus: updatedPatch.followUpRequired ? 'Pending' : h.followUpStatus,
+              followUpDate: updatedPatch.followUpDate || h.followUpDate,
+              updatedAt: new Date().toISOString(),
+            }
+          : h
+      )
+    );
+
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: `Authorized correction to visit (${reason.trim()})`,
+        target: existing.householdCode,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+
+    showToast(`Authorized correction saved for ${existing.householdCode}.`);
+    return true;
+  };
+
+  const handleSaveFollowUpUpdate = async (
+    id: string,
+    payload: FollowUpSaveUpdatePayload
+  ): Promise<boolean> => {
+    const task = followUps.find((f) => f.id === id);
+    if (!task) return false;
+
+    if (
+      !canUserManageFollowUps(currentUser, roleMatrix) ||
+      !canUserAccessFollowUp(task, currentUser, authorizedHouseholds, areas, users)
+    ) {
+      setLogs((prev) => [
+        {
+          id: `log-${Date.now()}`,
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: 'Blocked unauthorized follow-up update',
+          target: task.householdCode,
+          outcome: 'Blocked',
+        },
+        ...prev,
+      ]);
+      showToast('Permission denied: you cannot update this follow-up.');
+      return false;
+    }
+
+    const previousResolvedStatus = resolveFollowUpStatus(task);
+    const nextStatus = resolveFollowUpStatus({
+      dueDate: payload.dueDate,
+      status: payload.status,
+    });
+    const nowIso = new Date().toISOString();
+
+    // Preserve ALL previous FieldVisit history: append a new revisit visit when logging revisit result
+    let appendedRevisitId: string | undefined = task.revisitVisitId;
+    if (
+      payload.includeRevisitResult &&
+      payload.revisitDate &&
+      payload.revisitTime &&
+      payload.revisitOutcomeStatus &&
+      payload.revisitVerifiedStatus &&
+      typeof payload.revisitVaccinatedCount === 'number'
+    ) {
+      const targetHH = households.find((h) => h.id === task.householdId);
+      const campaignId = task.campaignId || targetHH?.campaignId || activeCampaign?.id || '';
+      const campaignName =
+        task.campaignName || targetHH?.campaignName || activeCampaign?.name || 'Follow-up Revisit';
+
+      const duplicateSameDate = findDuplicateVisit(
+        visits,
+        task.householdId,
+        campaignId,
+        payload.revisitDate
+      );
+
+      if (!duplicateSameDate) {
+        const revisitDraft: Omit<FieldVisit, 'id'> = {
+          householdId: task.householdId,
+          householdCode: task.householdCode,
+          headOfHousehold: task.headOfHousehold,
+          assignedArea: task.assignedArea,
+          campaignId,
+          campaignName,
+          visitDate: payload.revisitDate,
+          visitTime: payload.revisitTime,
+          workerId: currentUser.id,
+          workerName: currentUser.name,
+          eligibleChildrenCount: Math.max(
+            targetHH?.eligibleChildrenCount ?? task.eligibleChildren,
+            payload.revisitVaccinatedCount
+          ),
+          vaccinatedChildrenCount: payload.revisitVaccinatedCount,
+          outcomeStatus: payload.revisitOutcomeStatus,
+          verifiedStatus: payload.revisitVerifiedStatus,
+          missedReason: payload.revisitMissedReason,
+          followUpRequired: nextStatus !== 'Completed',
+          followUpDate: nextStatus !== 'Completed' ? payload.dueDate : undefined,
+          notes: payload.revisitResultNotes || `Follow-up revisit for ${task.reason}`,
+          synced: isOnline,
+          authorizedConfirmed: true,
+        };
+
+        let createdRevisit: FieldVisit = {
+          ...revisitDraft,
+          id: `vis-fu-${Date.now()}`,
+          synced: isOnline,
+        };
+        if (isOnline && isSupabaseConfigured()) {
+          try {
+            createdRevisit = await dataRepository.recordVisit(revisitDraft);
+          } catch {
+            createdRevisit = { ...revisitDraft, id: `vis-fu-${Date.now()}`, synced: false };
+          }
+        }
+        appendedRevisitId = createdRevisit.id;
+        setVisits((prev) => [createdRevisit, ...prev]);
+      }
+
+      // Update household latest visit status without touching prior visit logs
+      const nextHouseholdStatus: VisitStatus =
+        payload.revisitOutcomeStatus === 'Household Closed'
+          ? 'Locked Home'
+          : payload.revisitOutcomeStatus === 'Revisit Required'
+          ? 'Revisit Required'
+          : payload.revisitVerifiedStatus === 'Verified Vaccinated'
+          ? 'Completed'
+          : 'Revisit Required';
+
+      setHouseholds((prev) =>
+        prev.map((h) =>
+          h.id === task.householdId
+            ? {
+                ...h,
+                lastVisitDate: payload.revisitDate || h.lastVisitDate,
+                visitStatus: nextHouseholdStatus,
+                followUpStatus: nextStatus,
+                followUpDate: payload.dueDate,
+                updatedAt: nowIso,
+              }
+            : h
+        )
+      );
+    } else {
+      setHouseholds((prev) =>
+        prev.map((h) =>
+          h.id === task.householdId
+            ? {
+                ...h,
+                followUpStatus: nextStatus,
+                followUpDate: payload.dueDate,
+                updatedAt: nowIso,
+              }
+            : h
+        )
+      );
+    }
+
+    const historyEntry: FollowUpHistoryEntry = {
+      id: `fuh-${Date.now()}`,
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: payload.includeRevisitResult
+        ? `Recorded revisit result (${payload.revisitOutcomeStatus})`
+        : payload.dueDate !== task.dueDate
+        ? `Rescheduled follow-up to ${payload.dueDate}`
+        : `Updated follow-up status to ${nextStatus}`,
+      previousStatus: previousResolvedStatus,
+      newStatus: nextStatus,
+      previousDueDate: task.dueDate,
+      newDueDate: payload.dueDate,
+      revisitOutcome: payload.revisitOutcomeStatus,
+      note: payload.note || payload.revisitResultNotes,
+    };
+
+    const updatedPatch: Partial<FollowUpTask> = {
+      status: nextStatus,
+      dueDate: payload.dueDate,
+      priority: payload.priority,
+      revisitDate: payload.includeRevisitResult ? payload.revisitDate : task.revisitDate,
+      revisitTime: payload.includeRevisitResult ? payload.revisitTime : task.revisitTime,
+      revisitOutcomeStatus: payload.includeRevisitResult
+        ? payload.revisitOutcomeStatus
+        : task.revisitOutcomeStatus,
+      revisitVerifiedStatus: payload.includeRevisitResult
+        ? payload.revisitVerifiedStatus
+        : task.revisitVerifiedStatus,
+      revisitVaccinatedCount: payload.includeRevisitResult
+        ? payload.revisitVaccinatedCount
+        : task.revisitVaccinatedCount,
+      revisitMissedReason: payload.includeRevisitResult
+        ? payload.revisitMissedReason
+        : task.revisitMissedReason,
+      revisitResultNotes: payload.includeRevisitResult
+        ? payload.revisitResultNotes
+        : task.revisitResultNotes,
+      revisitRecordedBy: payload.includeRevisitResult
+        ? currentUser.name
+        : task.revisitRecordedBy,
+      revisitVisitId: appendedRevisitId,
+      lastAttemptNotes: payload.revisitResultNotes || payload.note || task.lastAttemptNotes,
+      updatedAt: nowIso,
+      synced: isOnline,
+      pendingSyncAction: isOnline ? undefined : task.pendingSyncAction || 'update',
+    };
+
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        await dataRepository.updateFollowUp(id, updatedPatch, historyEntry);
+      } catch {
+        updatedPatch.synced = false;
+        updatedPatch.pendingSyncAction = task.pendingSyncAction || 'update';
+      }
+    }
+
+    setFollowUps((prev) =>
+      prev.map((f) =>
+        f.id === id
+          ? {
+              ...f,
+              ...updatedPatch,
+              history: [historyEntry, ...(f.history || [])],
+            }
+          : f
+      )
+    );
+
+    if (nextStatus === 'Completed') {
+      setNotifications((prev) =>
+        prev.map((n) => (n.relatedFollowUpId === id ? { ...n, read: true } : n))
+      );
+    }
+
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: updatedPatch.synced
+          ? historyEntry.action
+          : `Queued offline follow-up update in IndexedDB (${historyEntry.action})`,
+        target: task.householdCode,
+        outcome: updatedPatch.synced ? 'Success' : 'Warning',
+      },
+      ...prev,
+    ]);
+
+    showToast(
+      updatedPatch.synced
+        ? `Follow-up ${task.householdCode} updated (${nextStatus}).`
+        : `Offline follow-up update saved to IndexedDB for ${task.householdCode}.`
+    );
+    return true;
+  };
+
+  const handleAddChild = (payload: Omit<ChildRecord, 'id'>) => {
+    const created: ChildRecord = { ...payload, id: `ch-${Date.now()}` };
+    setChildrenRecords((prev) => [created, ...prev]);
+    showToast(`Child record added for ${created.childName}.`);
+  };
+
+  const handleScheduleQuickFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const hh =
+      activeAuthorizedHouseholds.find((h) => h.id === fuHouseholdId) ||
+      activeAuthorizedHouseholds[0];
+    if (!hh) return;
+
+    const nowIso = new Date().toISOString();
+    const initialStatus = resolveFollowUpStatus({ dueDate: fuDueDate, status: 'Pending' });
+    const historyEntry: FollowUpHistoryEntry = {
+      id: `fuh-${Date.now()}`,
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Scheduled follow-up manually',
+      newStatus: initialStatus,
+      newDueDate: fuDueDate,
+      note: fuReason,
+    };
+
+    const draft: Omit<FollowUpTask, 'id'> = {
+      householdId: hh.id,
+      householdCode: hh.householdCode,
+      headOfHousehold: hh.headOfHousehold,
+      assignedArea: hh.assignedArea,
+      assignedWorkerId: hh.assignedWorkerId || currentUser.id,
+      assignedWorkerName:
+        hh.assignedWorkerName && hh.assignedWorkerName !== 'Unassigned'
+          ? hh.assignedWorkerName
+          : currentUser.name,
+      campaignId: hh.campaignId,
+      campaignName: hh.campaignName,
+      dueDate: fuDueDate,
+      status: initialStatus,
+      reason: fuReason,
+      priority: 'High',
+      eligibleChildren: hh.eligibleChildrenCount,
+      lastAttemptNotes: 'Scheduled directly from quick follow-up form.',
+      synced: isOnline,
+      pendingSyncAction: isOnline ? undefined : 'create',
+      history: [historyEntry],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    let createdTask: FollowUpTask = { ...draft, id: `fu-${Date.now()}` };
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        createdTask = await dataRepository.createFollowUp(draft);
+      } catch {
+        createdTask = {
+          ...draft,
+          id: `fu-${Date.now()}`,
+          synced: false,
+          pendingSyncAction: 'create',
+        };
+      }
+    }
+
+    setFollowUps((prev) => [createdTask, ...prev]);
+    setHouseholds((prev) =>
+      prev.map((h) =>
+        h.id === hh.id
+          ? { ...h, followUpStatus: initialStatus, followUpDate: fuDueDate, updatedAt: nowIso }
+          : h
+      )
+    );
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: `Scheduled follow-up for ${fuDueDate}`,
+        target: hh.householdCode,
+        outcome: createdTask.synced ? 'Success' : 'Warning',
+      },
+      ...prev,
+    ]);
+    setShowQuickFollowUpModal(false);
+    showToast(`Follow-up scheduled for ${hh.householdCode}.`);
+  };
+
+  const handleSyncNow = async () => {
+    if (!isOnline) {
+      showToast('Cannot sync while offline. Records remain safely stored in IndexedDB.');
+      return;
+    }
+    try {
+      const result = await dataRepository.syncPendingRecords(visits, followUps);
+      setVisits((prev) => prev.map((v) => ({ ...v, synced: true })));
+      setFollowUps((prev) =>
+        prev.map((f) =>
+          f.synced === false ? { ...f, synced: true, pendingSyncAction: undefined } : f
+        )
+      );
+      setLastSyncedAt(`Today, ${result.syncedAt}`);
+      if (result.syncedCount > 0) {
+        setLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            timestamp: new Date().toLocaleString(),
+            actorName: currentUser.name,
+            actorRole: currentUser.role,
+            action: `Synchronized ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s)`,
+            target: 'Sync Queue',
+            outcome: 'Success',
+          },
+          ...prev,
+        ]);
+      }
+      showToast(
+        result.syncedCount > 0
+          ? `Synchronized ${result.syncedCount} pending record(s).`
+          : 'All visit and follow-up records are already synchronized.'
+      );
+    } catch {
+      showToast('Unable to synchronize pending records right now.');
+    }
+  };
+
+  if (!isAuthenticated) {
+    return (
+      <LoginPage
+        existingUsers={users}
+        language={language}
+        theme={theme}
+        onLanguageChange={setLanguage}
+        onThemeChange={setTheme}
+        onLogin={handleLogin}
+        onRegisterUser={(newUser) => {
+          setUsers((prev) => [newUser, ...prev]);
+        }}
+      />
+    );
+  }
+
+  const unreadNotifications = notifications.filter((n) => !n.read).length;
+  const activeCampaign = campaigns.find((c) => c.status === 'Active') || campaigns[0];
+  const authorizedHouseholds = getAuthorizedHouseholdsForUser(
+    households,
+    currentUser,
+    areas,
+    users
+  );
+  const activeAuthorizedHouseholds = authorizedHouseholds.filter((h) => !h.archived);
+  const authorizedVisits = getAuthorizedVisitsForUser(
+    visits,
+    currentUser,
+    authorizedHouseholds,
+    areas,
+    users
+  );
+  const authorizedFollowUps = getAuthorizedFollowUpsForUser(
+    followUps,
+    currentUser,
+    authorizedHouseholds,
+    areas,
+    users
+  );
+  const pendingFollowUpsCount = authorizedFollowUps.filter((f) => f.status !== 'Completed').length;
+  const pendingSyncCount =
+    authorizedVisits.filter((v) => !v.synced).length +
+    authorizedFollowUps.filter((f) => f.synced === false).length;
+
+  return (
+    <>
+      <AppShell
+        currentUser={currentUser}
+        activeView={activeView}
+        language={language}
+        isOnline={isOnline}
+        pendingSyncCount={pendingSyncCount}
+        pendingFollowUpsCount={pendingFollowUpsCount}
+        unreadNotifications={unreadNotifications}
+        activeCampaign={activeCampaign}
+        globalSearch={globalSearch}
+        campaignDateFilter={campaignDateFilter}
+        onGlobalSearchChange={setGlobalSearch}
+        onCampaignDateFilterChange={setCampaignDateFilter}
+        onNavigate={(v) => setActiveView(v)}
+        onLogout={() => setIsAuthenticated(false)}
+      >
+        {activeView === 'dashboard' && activeRole === 'worker' && (
+          <WorkerDashboard
+            currentUser={currentUser}
+            activeCampaign={activeCampaign}
+            households={activeAuthorizedHouseholds}
+            visits={authorizedVisits}
+            followUps={authorizedFollowUps}
+            language={language}
+            onNavigate={setActiveView}
+            onQuickRecordVisit={(hhId) => {
+              setPreselectedHouseholdId(hhId);
+              setActiveView('visits');
+            }}
+            onOpenAddChild={() => {
+              setOpenAddChildTrigger(true);
+              setActiveView('children');
+            }}
+            onOpenScheduleFollowUp={() => setShowQuickFollowUpModal(true)}
+            onSelectHousehold={(hh) => {
+              setSelectedHouseholdModal(hh);
+              setActiveView('households');
+            }}
+          />
+        )}
+
+        {activeView === 'dashboard' && activeRole === 'supervisor' && (
+          <SupervisorDashboard
+            currentUser={currentUser}
+            users={users}
+            households={activeAuthorizedHouseholds}
+            childrenRecords={childrenRecords}
+            visits={authorizedVisits}
+            campaigns={campaigns}
+            areas={areas}
+            followUps={authorizedFollowUps}
+            notifications={notifications}
+            logs={logs}
+            campaignDateFilter={campaignDateFilter}
+            onCampaignDateFilterChange={setCampaignDateFilter}
+            onNavigate={setActiveView}
+          />
+        )}
+
+        {activeView === 'dashboard' && activeRole === 'admin' && (
+          <AdminDashboard
+            users={users}
+            campaigns={campaigns}
+            areas={areas}
+            logs={logs}
+            onNavigate={setActiveView}
+          />
+        )}
+
+        {activeView === 'households' && (
+          <HouseholdsView
+            currentUser={currentUser}
+            roleMatrix={roleMatrix}
+            allHouseholdsForIdCheck={households}
+            households={authorizedHouseholds}
+            childrenRecords={childrenRecords}
+            visits={authorizedVisits}
+            campaigns={campaigns}
+            areas={areas}
+            users={users}
+            globalSearch={globalSearch}
+            selectedHouseholdModal={selectedHouseholdModal}
+            onSelectHouseholdModal={setSelectedHouseholdModal}
+            onAddHousehold={handleAddHousehold}
+            onEditHousehold={handleEditHousehold}
+            onArchiveHousehold={handleArchiveHousehold}
+            onRestoreHousehold={handleRestoreHousehold}
+            onRecordVisitForHousehold={(hhId) => {
+              setPreselectedHouseholdId(hhId);
+              setActiveView('visits');
+            }}
+          />
+        )}
+
+        {activeView === 'visits' && (
+          <FieldVisitsView
+            currentUser={currentUser}
+            roleMatrix={roleMatrix}
+            households={activeAuthorizedHouseholds}
+            campaigns={campaigns}
+            visits={authorizedVisits}
+            preselectedHouseholdId={preselectedHouseholdId}
+            isOnline={isOnline}
+            onSaveVisit={handleSaveVisit}
+            onCorrectVisit={handleCorrectVisit}
+            onSyncPendingNow={handleSyncNow}
+          />
+        )}
+
+        {activeView === 'children' && (
+          <ChildRecordsView
+            childrenRecords={childrenRecords}
+            households={activeAuthorizedHouseholds}
+            openAddModalTrigger={openAddChildTrigger}
+            onCloseExternalTrigger={() => setOpenAddChildTrigger(false)}
+            onAddChild={handleAddChild}
+          />
+        )}
+
+        {activeView === 'followups' && (
+          <FollowUpsView
+            currentUser={currentUser}
+            roleMatrix={roleMatrix}
+            followUps={authorizedFollowUps}
+            visits={authorizedVisits}
+            isOnline={isOnline}
+            onSaveFollowUpUpdate={handleSaveFollowUpUpdate}
+            onRecordVisitForHousehold={(hhId) => {
+              setPreselectedHouseholdId(hhId);
+              setActiveView('visits');
+            }}
+            onSyncPendingNow={handleSyncNow}
+          />
+        )}
+
+        {(activeView === 'team' ||
+          activeView === 'campaigns' ||
+          activeView === 'admin-users' ||
+          activeView === 'admin-roles' ||
+          activeView === 'admin-areas' ||
+          activeView === 'admin-logs') && (
+          <AdminModulesView
+            mode={activeView}
+            currentUserName={currentUser.name}
+            users={users}
+            campaigns={campaigns}
+            areas={areas}
+            logs={logs}
+            roleMatrix={roleMatrix}
+            onAddUser={(u) => {
+              setUsers((prev) => [{ ...u, id: `usr-${Date.now()}` }, ...prev]);
+              setLogs((prev) => [
+                {
+                  id: `log-${Date.now()}`,
+                  timestamp: new Date().toLocaleString(),
+                  actorName: currentUser.name,
+                  actorRole: currentUser.role,
+                  action: 'Created user account',
+                  target: u.email,
+                  outcome: 'Success',
+                },
+                ...prev,
+              ]);
+              showToast(`User ${u.name} added.`);
+            }}
+            onToggleUserStatus={(userId) => {
+              setUsers((prev) =>
+                prev.map((u) =>
+                  u.id === userId
+                    ? { ...u, status: u.status === 'Active' ? 'Inactive' : 'Active' }
+                    : u
+                )
+              );
+              showToast('User account status updated.');
+            }}
+            onAddCampaign={(c) => {
+              setCampaigns((prev) => [{ ...c, id: `cmp-${Date.now()}` }, ...prev]);
+              setLogs((prev) => [
+                {
+                  id: `log-${Date.now()}`,
+                  timestamp: new Date().toLocaleString(),
+                  actorName: currentUser.name,
+                  actorRole: currentUser.role,
+                  action: 'Created campaign',
+                  target: c.code,
+                  outcome: 'Success',
+                },
+                ...prev,
+              ]);
+              showToast(`Campaign ${c.code} created.`);
+            }}
+            onAddArea={(a) => {
+              setAreas((prev) => [{ ...a, id: `area-${Date.now()}` }, ...prev]);
+              setLogs((prev) => [
+                {
+                  id: `log-${Date.now()}`,
+                  timestamp: new Date().toLocaleString(),
+                  actorName: currentUser.name,
+                  actorRole: currentUser.role,
+                  action: 'Added area sector',
+                  target: a.name,
+                  outcome: 'Success',
+                },
+                ...prev,
+              ]);
+              showToast(`Sector ${a.name} added.`);
+            }}
+            onTogglePermission={(role, key) => {
+              setRoleMatrix((prev) =>
+                prev.map((rm) =>
+                  rm.role === role
+                    ? {
+                        ...rm,
+                        permissions: { ...rm.permissions, [key]: !rm.permissions[key] },
+                      }
+                    : rm
+                )
+              );
+              showToast(`Updated ${role} permission setting.`);
+            }}
+          />
+        )}
+
+        {(activeView === 'analytics' || activeView === 'reports') && (
+          <ReportsAnalyticsView
+            initialMode={activeView}
+            areas={areas}
+            campaigns={campaigns}
+            users={users}
+            visits={authorizedVisits}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeView === 'notifications' && (
+          <NotificationsView
+            notifications={notifications}
+            onMarkRead={(id) =>
+              setNotifications((prev) =>
+                prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+              )
+            }
+            onMarkAllRead={() => {
+              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+              showToast('All notifications marked read.');
+            }}
+            onNavigate={setActiveView}
+          />
+        )}
+
+        {activeView === 'sync' && (
+          <OfflineSyncView
+            isOnline={isOnline}
+            simulatedOffline={simulatedOffline}
+            onToggleSimulatedOffline={setSimulatedOffline}
+            visits={authorizedVisits}
+            followUps={authorizedFollowUps}
+            lastSyncedAt={lastSyncedAt}
+            onSyncNow={handleSyncNow}
+          />
+        )}
+
+        {activeView === 'settings' && (
+          <SettingsView
+            currentUser={currentUser}
+            language={language}
+            theme={theme}
+            onLanguageChange={setLanguage}
+            onThemeChange={setTheme}
+            onUpdateProfile={(name, phone) => {
+              setUsers((prev) =>
+                prev.map((u) => (u.id === currentUser.id ? { ...u, name, phone } : u))
+              );
+            }}
+            onLogout={() => setIsAuthenticated(false)}
+          />
+        )}
+      </AppShell>
+
+      {/* Quick Schedule Follow-up Modal */}
+      {showQuickFollowUpModal && (
+        <ModalShell
+          title="Schedule Household Follow-up"
+          subtitle="Create a revisit task in Follow-up Management"
+          onClose={() => setShowQuickFollowUpModal(false)}
+          maxWidth="max-w-md"
+        >
+          {activeAuthorizedHouseholds.length === 0 ? (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                No households found. Add a household record first before scheduling a follow-up.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickFollowUpModal(false)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickFollowUpModal(false);
+                    setActiveView('households');
+                  }}
+                  className="rounded-xl bg-[#0F2744] text-white px-4 py-2 text-xs font-semibold"
+                >
+                  Add Household
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleScheduleQuickFollowUp} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Household</label>
+                <select
+                  value={fuHouseholdId || activeAuthorizedHouseholds[0]?.id || ''}
+                  onChange={(e) => setFuHouseholdId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs min-h-[40px]"
+                >
+                  {activeAuthorizedHouseholds.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.householdCode} — {h.headOfHousehold}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Follow-up Date</label>
+                <input
+                  type="date"
+                  value={fuDueDate}
+                  onChange={(e) => setFuDueDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs min-h-[40px]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Reason</label>
+                <input
+                  type="text"
+                  value={fuReason}
+                  onChange={(e) => setFuReason(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs min-h-[40px]"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickFollowUpModal(false)}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0F2744] text-white px-4 py-2 text-xs font-semibold"
+                >
+                  Save Follow-up
+                </button>
+              </div>
+            </form>
+          )}
+        </ModalShell>
+      )}
+
+      {/* Global Toast */}
+      {toast && (
+        <div className="fixed bottom-18 md:bottom-6 right-4 z-50 flex items-center gap-2 rounded-xl bg-[#0F2744] text-white px-4 py-2.5 text-xs font-semibold shadow-lg no-print">
+          <CheckCircle2 className="w-4 h-4 text-blue-300 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </>
+  );
+}

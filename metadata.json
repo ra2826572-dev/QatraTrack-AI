@@ -1,0 +1,6 @@
+{
+  "name": "QatraTrack AI",
+  "description": "Smart Polio Vaccination Campaign & Field Worker Management System for digital household visits, follow-ups, and campaign supervision.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
