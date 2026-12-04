@@ -9,11 +9,41 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 SET search_path TO public, extensions;
 
--- 1. Remove strict single-email uniqueness on public.profiles so multiple people
---    signing in with worker@gmail.com / supervisor@gmail.com / admin@gmail.com
---    each get their own saved Name + Phone row without overwriting previous users.
+-- 1. Remove ALL single-email uniqueness constraints & indexes on public.profiles
+--    (including uq_profiles_email_idx from 002) so multiple people signing in
+--    with worker@gmail.com / supervisor@gmail.com / admin@gmail.com each get
+--    their own saved Name + Phone row without overwriting previous users.
 ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_email_key;
 DROP INDEX IF EXISTS public.profiles_email_key;
+DROP INDEX IF EXISTS public.uq_profiles_email_idx;
+DROP INDEX IF EXISTS public.idx_profiles_email;
+
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.profiles'::regclass
+      AND contype = 'u'
+      AND pg_get_constraintdef(oid) ILIKE '%email%'
+  LOOP
+    EXECUTE format('ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+
+  FOR r IN
+    SELECT indexname
+    FROM pg_indexes
+    WHERE schemaname = 'public'
+      AND tablename = 'profiles'
+      AND indexdef ILIKE 'CREATE UNIQUE INDEX%'
+      AND indexdef ILIKE '%email%'
+  LOOP
+    EXECUTE format('DROP INDEX IF EXISTS public.%I', r.indexname);
+  END LOOP;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_profiles_email_phone ON public.profiles (lower(email), phone);
 
 -- 2. Persistent User Sessions table (tracks active & past sessions)

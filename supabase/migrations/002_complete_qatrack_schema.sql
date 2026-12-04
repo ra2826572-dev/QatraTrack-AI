@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   auth_uid UUID UNIQUE,
   name TEXT NOT NULL DEFAULT 'User',
-  email TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'worker' CHECK (role IN ('worker', 'supervisor', 'admin')),
   assigned_area TEXT NOT NULL DEFAULT 'Unassigned',
   supervisor_id UUID,
@@ -65,7 +65,8 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS last_active TIMESTAMPTZ NOT
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_email_idx ON public.profiles (lower(email));
+DROP INDEX IF EXISTS public.uq_profiles_email_idx;
+CREATE INDEX IF NOT EXISTS idx_profiles_email_phone ON public.profiles (lower(email), phone);
 
 DO $$
 BEGIN

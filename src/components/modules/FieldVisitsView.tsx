@@ -80,7 +80,9 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
     preselectedHouseholdId || households[0]?.id || ''
   );
   const [campaignId, setCampaignId] = useState(
-    campaigns.find((c) => c.status === 'Active')?.id || campaigns[0]?.id || ''
+    campaigns.find((c) => c.status === 'Active')?.id ||
+      campaigns[0]?.id ||
+      'general-polio-round'
   );
   const [visitDate, setVisitDate] = useState(todayStr);
   const [visitTime, setVisitTime] = useState(getCurrentTimeString());
@@ -133,9 +135,11 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
   }, [households, householdId, campaignId]);
 
   useEffect(() => {
-    if (!campaignId && campaigns.length > 0) {
+    if (campaigns.length > 0 && (!campaignId || campaignId === 'general-polio-round')) {
       const active = campaigns.find((c) => c.status === 'Active') || campaigns[0];
       setCampaignId(active.id);
+    } else if (campaigns.length === 0 && !campaignId) {
+      setCampaignId('general-polio-round');
     }
   }, [campaigns, campaignId]);
 
@@ -143,10 +147,19 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
     () => households.find((h) => h.id === householdId),
     [households, householdId]
   );
-  const selectedCampaign = useMemo(
-    () => campaigns.find((c) => c.id === campaignId),
-    [campaigns, campaignId]
-  );
+  const selectedCampaign = useMemo(() => {
+    const found = campaigns.find((c) => c.id === campaignId);
+    if (found) return found;
+    if (campaigns.length === 0 || campaignId === 'general-polio-round') {
+      return {
+        id: 'general-polio-round',
+        name: 'General Polio Round',
+        code: 'POLIO-ACTIVE',
+        status: 'Active' as const,
+      };
+    }
+    return undefined;
+  }, [campaigns, campaignId]);
 
   // Automatically identify the assigned worker for the selected household
   const assignedWorkerDisplay = useMemo(() => {
@@ -262,7 +275,7 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
   const startCorrection = (visit: FieldVisit) => {
     setEditingVisit(visit);
     setHouseholdId(visit.householdId);
-    setCampaignId(visit.campaignId);
+    setCampaignId(visit.campaignId || (campaigns.length === 0 ? 'general-polio-round' : ''));
     setVisitDate(visit.visitDate);
     setVisitTime(visit.visitTime || getCurrentTimeString());
     setEligibleCount(String(visit.eligibleChildrenCount));
@@ -330,10 +343,15 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
       vacc = Number(vaccinatedChildrenCount);
     }
 
+    const resolvedCampaign = selectedCampaign || {
+      id: 'general-polio-round',
+      name: 'General Polio Round',
+    };
+
     const validation = validateFieldVisitInput(
       {
         householdId: selectedHousehold.id,
-        campaignId,
+        campaignId: resolvedCampaign.id,
         visitDate,
         visitTime,
         eligibleChildrenCount: elig,
@@ -359,19 +377,14 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
       return;
     }
 
-    if (!selectedCampaign) {
-      setError('Please select an authorized campaign.');
-      return;
-    }
-
     setIsSaving(true);
     try {
       if (editingVisit) {
         const ok = await onCorrectVisit(
           editingVisit.id,
           {
-            campaignId: selectedCampaign.id,
-            campaignName: selectedCampaign.name,
+            campaignId: resolvedCampaign.id,
+            campaignName: resolvedCampaign.name,
             visitDate,
             visitTime,
             eligibleChildrenCount: elig,
@@ -407,8 +420,8 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
           householdCode: selectedHousehold.householdCode,
           headOfHousehold: selectedHousehold.headOfHousehold,
           assignedArea: selectedHousehold.assignedArea,
-          campaignId: selectedCampaign.id,
-          campaignName: selectedCampaign.name,
+          campaignId: resolvedCampaign.id,
+          campaignName: resolvedCampaign.name,
           visitDate,
           visitTime,
           workerId,
@@ -599,7 +612,9 @@ export const FieldVisitsView: React.FC<FieldVisitsViewProps> = ({
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-white min-h-[48px]"
               >
                 {campaigns.length === 0 ? (
-                  <option value="">No active campaigns</option>
+                  <option value="general-polio-round">
+                    General Polio Round (Active)
+                  </option>
                 ) : (
                   campaigns.map((c) => (
                     <option key={c.id} value={c.id}>

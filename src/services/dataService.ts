@@ -7,12 +7,20 @@ import {
   FollowUpStatus,
   FollowUpTask,
   Household,
+  NotificationItem,
   RolePermissionMatrix,
   SystemActivityLog,
   UserAccount,
   VisitOutcomeStatus,
   VisitStatus,
 } from '../types/qatra';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function toUuid(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return UUID_RE.test(trimmed) ? trimmed : null;
+}
 
 export interface HouseholdInputPayload {
   householdCode: string;
@@ -291,9 +299,6 @@ export function validateFieldVisitInput(
   if (!payload.householdId) {
     return { valid: false, error: 'Please select an assigned household.' };
   }
-  if (!payload.campaignId) {
-    return { valid: false, error: 'Please select an authorized campaign.' };
-  }
   if (!payload.visitDate) {
     return { valid: false, error: 'Visit date is required.' };
   }
@@ -304,7 +309,7 @@ export function validateFieldVisitInput(
   const duplicate = findDuplicateVisit(
     existingVisits,
     payload.householdId,
-    payload.campaignId,
+    payload.campaignId || 'general-polio-round',
     payload.visitDate,
     editingVisitId
   );
@@ -703,7 +708,20 @@ export function validateFollowUpUpdatePayload(
   return { valid: true };
 }
 
+export interface WorkspaceSnapshot {
+  households: Household[] | null;
+  childrenRecords: ChildRecord[] | null;
+  visits: FieldVisit[] | null;
+  followUps: FollowUpTask[] | null;
+  campaigns: Campaign[] | null;
+  areas: AreaSector[] | null;
+  notifications: NotificationItem[] | null;
+  logs: SystemActivityLog[] | null;
+  roleMatrix: RolePermissionMatrix[] | null;
+}
+
 export interface QatraDataRepository {
+  fetchWorkspace(): Promise<WorkspaceSnapshot>;
   fetchHouseholds(): Promise<Household[]>;
   createHousehold(payload: Omit<Household, 'id'>): Promise<Household>;
   updateHousehold(id: string, patch: Partial<Household>): Promise<Household>;
@@ -726,7 +744,14 @@ export interface QatraDataRepository {
   createUser(payload: Omit<UserAccount, 'id'>): Promise<UserAccount>;
   updateUserStatus(email: string, status: UserAccount['status']): Promise<void>;
   createArea(payload: Omit<AreaSector, 'id'>): Promise<AreaSector>;
+  createNotification(payload: Omit<NotificationItem, 'id'>): Promise<NotificationItem>;
   markNotificationRead(id: string): Promise<void>;
+  markAllNotificationsRead(): Promise<void>;
+  updateRolePermission(
+    role: UserAccount['role'],
+    key: keyof RolePermissionMatrix['permissions'],
+    value: boolean
+  ): Promise<void>;
   syncPendingRecords(
     visits: FieldVisit[],
     followUps?: FollowUpTask[]
@@ -736,7 +761,10 @@ export interface QatraDataRepository {
     syncedFollowUpsCount: number;
     syncedAt: string;
   }>;
-  appendAuditLog(entry: Omit<SystemActivityLog, 'id'>): Promise<SystemActivityLog>;
+  appendAuditLog(
+    entry: Omit<SystemActivityLog, 'id'>,
+    actorId?: string
+  ): Promise<SystemActivityLog>;
   verifyAuthorizedSignIn(
     email: string,
     password: string
@@ -842,8 +870,78 @@ export const createSupabaseRestRepository = (
     };
   };
 
+  const postWorkspaceBackend = async <T,>(
+    entity: string,
+    action: string,
+    body: Record<string, unknown> = {}
+  ): Promise<{ ok: boolean; data?: T; id?: string } | null> => {
+    try {
+      const res = await fetch('/api/workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entity, action, ...body }),
+      });
+      if (res.ok) {
+        return (await res.json()) as { ok: boolean; data?: T; id?: string };
+      }
+    } catch {
+      // Fallback to direct Supabase REST
+    }
+    return null;
+  };
+
   return {
+    async fetchWorkspace() {
+      try {
+        const res = await fetch('/api/workspace', { method: 'GET', cache: 'no-store' });
+        if (res.ok) {
+          const json = (await res.json()) as { ok?: boolean } & Partial<WorkspaceSnapshot>;
+          if (json.ok) {
+            return {
+              households: json.households ?? null,
+              childrenRecords: json.childrenRecords ?? null,
+              visits: json.visits ?? null,
+              followUps: json.followUps ?? null,
+              campaigns: json.campaigns ?? null,
+              areas: json.areas ?? null,
+              notifications: json.notifications ?? null,
+              logs: json.logs ?? null,
+              roleMatrix: json.roleMatrix ?? null,
+            };
+          }
+        }
+      } catch {
+        // Fallback to direct Supabase REST queries below
+      }
+
+      const [households, visits, followUps] = await Promise.all([
+        this.fetchHouseholds().catch(() => null),
+        this.fetchVisits().catch(() => null),
+        this.fetchFollowUps().catch(() => null),
+      ]);
+
+      return {
+        households,
+        childrenRecords: null,
+        visits,
+        followUps,
+        campaigns: null,
+        areas: null,
+        notifications: null,
+        logs: null,
+        roleMatrix: null,
+      };
+    },
     async fetchHouseholds() {
+      try {
+        const res = await fetch('/api/workspace', { method: 'GET', cache: 'no-store' });
+        if (res.ok) {
+          const json = (await res.json()) as { households?: Household[] | null };
+          if (Array.isArray(json.households)) return json.households;
+        }
+      } catch {
+        // Fallback to direct Supabase
+      }
       const res = await fetch(`${baseUrl}/rest/v1/households?order=created_at.desc`, {
         headers: buildHeaders(),
       });
@@ -852,6 +950,9 @@ export const createSupabaseRestRepository = (
       return rows.map(mapRowToHousehold);
     },
     async createHousehold(payload) {
+      const backend = await postWorkspaceBackend<Household>('household', 'create', { payload });
+      if (backend?.ok && backend.data) return backend.data;
+
       const res = await fetch(`${baseUrl}/rest/v1/households`, {
         method: 'POST',
         headers: buildHeaders(),
@@ -859,12 +960,12 @@ export const createSupabaseRestRepository = (
           household_code: payload.householdCode,
           head_of_household: payload.headOfHousehold,
           address: payload.address,
-          campaign_id: payload.campaignId || null,
+          campaign_id: toUuid(payload.campaignId),
           campaign_name: payload.campaignName || null,
           assigned_area: payload.assignedArea,
-          assigned_worker_id: payload.assignedWorkerId || null,
+          assigned_worker_id: toUuid(payload.assignedWorkerId),
           assigned_worker_name: payload.assignedWorkerName,
-          supervisor_id: payload.supervisorId || null,
+          supervisor_id: toUuid(payload.supervisorId),
           official_registry_ref: payload.officialRegistryRef || null,
           eligible_children_count: payload.eligibleChildrenCount,
           last_visit_date:
@@ -884,17 +985,23 @@ export const createSupabaseRestRepository = (
       return mapRowToHousehold(rows[0]);
     },
     async updateHousehold(id, patch) {
+      const backend = await postWorkspaceBackend<Household>('household', 'update', {
+        id,
+        payload: patch,
+      });
+      if (backend?.ok && backend.data) return backend.data;
+
       const res = await fetch(`${baseUrl}/rest/v1/households?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: buildHeaders(),
         body: JSON.stringify({
           ...(patch.headOfHousehold !== undefined ? { head_of_household: patch.headOfHousehold } : {}),
           ...(patch.address !== undefined ? { address: patch.address } : {}),
-          ...(patch.campaignId !== undefined ? { campaign_id: patch.campaignId || null } : {}),
+          ...(patch.campaignId !== undefined ? { campaign_id: toUuid(patch.campaignId) } : {}),
           ...(patch.campaignName !== undefined ? { campaign_name: patch.campaignName || null } : {}),
           ...(patch.assignedArea !== undefined ? { assigned_area: patch.assignedArea } : {}),
           ...(patch.assignedWorkerId !== undefined
-            ? { assigned_worker_id: patch.assignedWorkerId || null }
+            ? { assigned_worker_id: toUuid(patch.assignedWorkerId) }
             : {}),
           ...(patch.assignedWorkerName !== undefined
             ? { assigned_worker_name: patch.assignedWorkerName }
@@ -916,18 +1023,27 @@ export const createSupabaseRestRepository = (
       return mapRowToHousehold(rows[0]);
     },
     async archiveHousehold(id, actorId) {
+      const backend = await postWorkspaceBackend('household', 'archive', {
+        id,
+        payload: { actorId },
+      });
+      if (backend?.ok) return;
+
       const res = await fetch(`${baseUrl}/rest/v1/households?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: buildHeaders(),
         body: JSON.stringify({
           archived: true,
           archived_at: new Date().toISOString(),
-          archived_by: actorId || null,
+          archived_by: toUuid(actorId),
         }),
       });
       if (!res.ok) throw new Error('Failed to archive household in Supabase.');
     },
     async restoreHousehold(id) {
+      const backend = await postWorkspaceBackend('household', 'restore', { id });
+      if (backend?.ok) return;
+
       const res = await fetch(`${baseUrl}/rest/v1/households?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: buildHeaders(),
@@ -974,17 +1090,22 @@ export const createSupabaseRestRepository = (
       }));
     },
     async recordVisit(payload) {
+      const backend = await postWorkspaceBackend<FieldVisit>('visit', 'create', { payload });
+      if (backend?.ok && backend.id) {
+        return { ...payload, id: backend.id, synced: true };
+      }
+
       const res = await fetch(`${baseUrl}/rest/v1/field_visits`, {
         method: 'POST',
         headers: buildHeaders(),
         body: JSON.stringify({
-          household_id: payload.householdId,
+          household_id: toUuid(payload.householdId),
           household_code: payload.householdCode,
-          campaign_id: payload.campaignId || null,
+          campaign_id: toUuid(payload.campaignId),
           campaign_name: payload.campaignName,
           visit_date: payload.visitDate,
           visit_time: payload.visitTime || '09:00',
-          worker_id: payload.workerId || null,
+          worker_id: toUuid(payload.workerId),
           worker_name: payload.workerName,
           eligible_children_count: payload.eligibleChildrenCount,
           vaccinated_children_count: payload.vaccinatedChildrenCount,
@@ -1002,35 +1123,38 @@ export const createSupabaseRestRepository = (
       return { ...payload, id: String(rows[0]?.id || `vis-${Date.now()}`), synced: true };
     },
     async updateVisit(id, patch) {
-      const res = await fetch(`${baseUrl}/rest/v1/field_visits?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: buildHeaders(),
-        body: JSON.stringify({
-          ...(patch.visitDate !== undefined ? { visit_date: patch.visitDate } : {}),
-          ...(patch.visitTime !== undefined ? { visit_time: patch.visitTime } : {}),
-          ...(patch.campaignId !== undefined ? { campaign_id: patch.campaignId || null } : {}),
-          ...(patch.campaignName !== undefined ? { campaign_name: patch.campaignName } : {}),
-          ...(patch.eligibleChildrenCount !== undefined
-            ? { eligible_children_count: patch.eligibleChildrenCount }
-            : {}),
-          ...(patch.vaccinatedChildrenCount !== undefined
-            ? { vaccinated_children_count: patch.vaccinatedChildrenCount }
-            : {}),
-          ...(patch.outcomeStatus !== undefined ? { outcome_status: patch.outcomeStatus } : {}),
-          ...(patch.verifiedStatus !== undefined ? { verified_status: patch.verifiedStatus } : {}),
-          ...(patch.missedReason !== undefined ? { missed_reason: patch.missedReason || null } : {}),
-          ...(patch.followUpRequired !== undefined
-            ? { follow_up_required: patch.followUpRequired }
-            : {}),
-          ...(patch.followUpDate !== undefined ? { follow_up_date: patch.followUpDate || null } : {}),
-          ...(patch.notes !== undefined ? { notes: patch.notes || null } : {}),
-          ...(patch.correctedBy !== undefined ? { corrected_by: patch.correctedBy || null } : {}),
-          ...(patch.correctionReason !== undefined
-            ? { correction_reason: patch.correctionReason || null }
-            : {}),
-        }),
-      });
-      if (!res.ok) throw new Error('Failed to update visit in Supabase.');
+      const backend = await postWorkspaceBackend('visit', 'update', { id, payload: patch });
+      if (!backend?.ok) {
+        const res = await fetch(`${baseUrl}/rest/v1/field_visits?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            ...(patch.visitDate !== undefined ? { visit_date: patch.visitDate } : {}),
+            ...(patch.visitTime !== undefined ? { visit_time: patch.visitTime } : {}),
+            ...(patch.campaignId !== undefined ? { campaign_id: toUuid(patch.campaignId) } : {}),
+            ...(patch.campaignName !== undefined ? { campaign_name: patch.campaignName } : {}),
+            ...(patch.eligibleChildrenCount !== undefined
+              ? { eligible_children_count: patch.eligibleChildrenCount }
+              : {}),
+            ...(patch.vaccinatedChildrenCount !== undefined
+              ? { vaccinated_children_count: patch.vaccinatedChildrenCount }
+              : {}),
+            ...(patch.outcomeStatus !== undefined ? { outcome_status: patch.outcomeStatus } : {}),
+            ...(patch.verifiedStatus !== undefined ? { verified_status: patch.verifiedStatus } : {}),
+            ...(patch.missedReason !== undefined ? { missed_reason: patch.missedReason || null } : {}),
+            ...(patch.followUpRequired !== undefined
+              ? { follow_up_required: patch.followUpRequired }
+              : {}),
+            ...(patch.followUpDate !== undefined ? { follow_up_date: patch.followUpDate || null } : {}),
+            ...(patch.notes !== undefined ? { notes: patch.notes || null } : {}),
+            ...(patch.correctedBy !== undefined ? { corrected_by: patch.correctedBy || null } : {}),
+            ...(patch.correctionReason !== undefined
+              ? { correction_reason: patch.correctionReason || null }
+              : {}),
+          }),
+        });
+        if (!res.ok) throw new Error('Failed to update visit in Supabase.');
+      }
       return {
         id,
         householdId: patch.householdId || '',
@@ -1126,19 +1250,24 @@ export const createSupabaseRestRepository = (
       });
     },
     async createFollowUp(payload) {
+      const backend = await postWorkspaceBackend('followup', 'create', { payload });
+      if (backend?.ok && backend.id) {
+        return { ...payload, id: backend.id, synced: true, pendingSyncAction: undefined };
+      }
+
       const res = await fetch(`${baseUrl}/rest/v1/follow_ups`, {
         method: 'POST',
         headers: buildHeaders(),
         body: JSON.stringify({
-          household_id: payload.householdId,
+          household_id: toUuid(payload.householdId),
           household_code: payload.householdCode,
           head_of_household: payload.headOfHousehold,
           assigned_area: payload.assignedArea,
-          assigned_worker_id: payload.assignedWorkerId || null,
+          assigned_worker_id: toUuid(payload.assignedWorkerId),
           assigned_worker_name: payload.assignedWorkerName,
-          campaign_id: payload.campaignId || null,
+          campaign_id: toUuid(payload.campaignId),
           campaign_name: payload.campaignName || null,
-          source_visit_id: payload.sourceVisitId || null,
+          source_visit_id: toUuid(payload.sourceVisitId),
           source_visit_date: payload.sourceVisitDate || null,
           due_date: payload.dueDate,
           status: payload.status,
@@ -1171,60 +1300,67 @@ export const createSupabaseRestRepository = (
       return { ...payload, id: createdId, synced: true, pendingSyncAction: undefined };
     },
     async updateFollowUp(id, patch, historyEntry) {
-      const res = await fetch(`${baseUrl}/rest/v1/follow_ups?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: buildHeaders(),
-        body: JSON.stringify({
-          ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
-          ...(patch.status !== undefined ? { status: patch.status } : {}),
-          ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
-          ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-          ...(patch.lastAttemptNotes !== undefined
-            ? { last_attempt_notes: patch.lastAttemptNotes }
-            : {}),
-          ...(patch.revisitDate !== undefined ? { revisit_date: patch.revisitDate || null } : {}),
-          ...(patch.revisitTime !== undefined ? { revisit_time: patch.revisitTime || null } : {}),
-          ...(patch.revisitOutcomeStatus !== undefined
-            ? { revisit_outcome_status: patch.revisitOutcomeStatus || null }
-            : {}),
-          ...(patch.revisitVerifiedStatus !== undefined
-            ? { revisit_verified_status: patch.revisitVerifiedStatus || null }
-            : {}),
-          ...(patch.revisitVaccinatedCount !== undefined
-            ? { revisit_vaccinated_count: patch.revisitVaccinatedCount ?? null }
-            : {}),
-          ...(patch.revisitMissedReason !== undefined
-            ? { revisit_missed_reason: patch.revisitMissedReason || null }
-            : {}),
-          ...(patch.revisitResultNotes !== undefined
-            ? { revisit_result_notes: patch.revisitResultNotes || null }
-            : {}),
-          ...(patch.revisitRecordedBy !== undefined
-            ? { revisit_recorded_by: patch.revisitRecordedBy || null }
-            : {}),
-          ...(patch.revisitVisitId !== undefined
-            ? { revisit_visit_id: patch.revisitVisitId || null }
-            : {}),
-        }),
+      const backend = await postWorkspaceBackend('followup', 'update', {
+        id,
+        payload: patch,
+        historyEntry,
       });
-      if (!res.ok) throw new Error('Failed to update follow-up in Supabase.');
-      if (historyEntry) {
-        await fetch(`${baseUrl}/rest/v1/follow_up_history`, {
-          method: 'POST',
+      if (!backend?.ok) {
+        const res = await fetch(`${baseUrl}/rest/v1/follow_ups?id=eq.${encodeURIComponent(id)}`, {
+          method: 'PATCH',
           headers: buildHeaders(),
           body: JSON.stringify({
-            follow_up_id: id,
-            actor_name: historyEntry.actorName,
-            actor_role: historyEntry.actorRole,
-            action: historyEntry.action,
-            previous_status: historyEntry.previousStatus || null,
-            new_status: historyEntry.newStatus,
-            previous_due_date: historyEntry.previousDueDate || null,
-            new_due_date: historyEntry.newDueDate || null,
-            revisit_outcome: historyEntry.revisitOutcome || null,
-            note: historyEntry.note || '',
+            ...(patch.dueDate !== undefined ? { due_date: patch.dueDate } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.lastAttemptNotes !== undefined
+              ? { last_attempt_notes: patch.lastAttemptNotes }
+              : {}),
+            ...(patch.revisitDate !== undefined ? { revisit_date: patch.revisitDate || null } : {}),
+            ...(patch.revisitTime !== undefined ? { revisit_time: patch.revisitTime || null } : {}),
+            ...(patch.revisitOutcomeStatus !== undefined
+              ? { revisit_outcome_status: patch.revisitOutcomeStatus || null }
+              : {}),
+            ...(patch.revisitVerifiedStatus !== undefined
+              ? { revisit_verified_status: patch.revisitVerifiedStatus || null }
+              : {}),
+            ...(patch.revisitVaccinatedCount !== undefined
+              ? { revisit_vaccinated_count: patch.revisitVaccinatedCount ?? null }
+              : {}),
+            ...(patch.revisitMissedReason !== undefined
+              ? { revisit_missed_reason: patch.revisitMissedReason || null }
+              : {}),
+            ...(patch.revisitResultNotes !== undefined
+              ? { revisit_result_notes: patch.revisitResultNotes || null }
+              : {}),
+            ...(patch.revisitRecordedBy !== undefined
+              ? { revisit_recorded_by: patch.revisitRecordedBy || null }
+              : {}),
+            ...(patch.revisitVisitId !== undefined
+              ? { revisit_visit_id: toUuid(patch.revisitVisitId) }
+              : {}),
           }),
         });
+        if (!res.ok) throw new Error('Failed to update follow-up in Supabase.');
+        if (historyEntry) {
+          await fetch(`${baseUrl}/rest/v1/follow_up_history`, {
+            method: 'POST',
+            headers: buildHeaders(),
+            body: JSON.stringify({
+              follow_up_id: id,
+              actor_name: historyEntry.actorName,
+              actor_role: historyEntry.actorRole,
+              action: historyEntry.action,
+              previous_status: historyEntry.previousStatus || null,
+              new_status: historyEntry.newStatus,
+              previous_due_date: historyEntry.previousDueDate || null,
+              new_due_date: historyEntry.newDueDate || null,
+              revisit_outcome: historyEntry.revisitOutcome || null,
+              note: historyEntry.note || '',
+            }),
+          });
+        }
       }
       return {
         id,
@@ -1245,13 +1381,55 @@ export const createSupabaseRestRepository = (
       };
     },
     async addChildRecord(payload) {
-      return { ...payload, id: `ch-${Date.now()}` };
+      const backend = await postWorkspaceBackend<ChildRecord>('child', 'create', { payload });
+      if (backend?.ok && backend.data) return backend.data;
+
+      const res = await fetch(`${baseUrl}/rest/v1/children_records`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          household_id: toUuid(payload.householdId),
+          household_code: payload.householdCode,
+          child_name: payload.childName,
+          age_months: payload.ageMonths,
+          gender: payload.gender,
+          guardian_name: payload.guardianName,
+          assigned_area: payload.assignedArea,
+          doses_received: payload.dosesReceived,
+          last_dose_date: payload.lastDoseDate || null,
+          finger_marked: Boolean(payload.fingerMarked),
+          vaccination_status: payload.vaccinationStatus,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save child record to Supabase.');
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      return { ...payload, id: String(rows[0]?.id || `ch-${Date.now()}`) };
     },
     async updateFollowUpStatus(id, status) {
       await this.updateFollowUp(id, { status });
     },
     async createCampaign(payload) {
-      return { ...payload, id: `cmp-${Date.now()}` };
+      const backend = await postWorkspaceBackend<Campaign>('campaign', 'create', { payload });
+      if (backend?.ok && backend.data) return backend.data;
+
+      const res = await fetch(`${baseUrl}/rest/v1/campaigns`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          name: payload.name,
+          code: payload.code,
+          type: payload.type,
+          start_date: payload.startDate,
+          end_date: payload.endDate,
+          target_households: payload.targetHouseholds,
+          covered_households: payload.coveredHouseholds,
+          status: payload.status,
+          lead_supervisor: payload.leadSupervisor,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save campaign to Supabase.');
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      return { ...payload, id: String(rows[0]?.id || `cmp-${Date.now()}`) };
     },
     async fetchUsers() {
       try {
@@ -1354,10 +1532,93 @@ export const createSupabaseRestRepository = (
       });
     },
     async createArea(payload) {
-      return { ...payload, id: `area-${Date.now()}` };
+      const backend = await postWorkspaceBackend<AreaSector>('area', 'create', { payload });
+      if (backend?.ok && backend.data) return backend.data;
+
+      const res = await fetch(`${baseUrl}/rest/v1/areas`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          name: payload.name,
+          zone: payload.zone,
+          supervisor_name: payload.supervisorName,
+          coordinates_label: payload.coordinatesLabel,
+          assigned_workers: payload.assignedWorkers,
+          total_households: payload.totalHouseholds,
+          visited_households: payload.visitedHouseholds,
+          pending_households: payload.pendingHouseholds,
+          revisit_count: payload.revisitCount,
+        }),
+      });
+      if (!res.ok) throw new Error('Failed to save area sector to Supabase.');
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      return { ...payload, id: String(rows[0]?.id || `area-${Date.now()}`) };
     },
-    async markNotificationRead() {
-      return;
+    async createNotification(payload) {
+      const backend = await postWorkspaceBackend<NotificationItem>('notification', 'create', {
+        payload,
+      });
+      if (backend?.ok && backend.data) return backend.data;
+
+      const res = await fetch(`${baseUrl}/rest/v1/notifications`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          category: payload.category,
+          title: payload.title,
+          message: payload.message,
+          read: Boolean(payload.read),
+          sender: payload.sender || 'System',
+          action_view: payload.actionView || 'dashboard',
+          related_follow_up_id: toUuid(payload.relatedFollowUpId),
+        }),
+      });
+      if (!res.ok) return { ...payload, id: `notif-${Date.now()}` };
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      return { ...payload, id: String(rows[0]?.id || `notif-${Date.now()}`) };
+    },
+    async markNotificationRead(id) {
+      const backend = await postWorkspaceBackend('notification', 'mark_read', { id });
+      if (backend?.ok) return;
+      const uuid = toUuid(id);
+      if (!uuid) return;
+      await fetch(`${baseUrl}/rest/v1/notifications?id=eq.${encodeURIComponent(uuid)}`, {
+        method: 'PATCH',
+        headers: buildHeaders(),
+        body: JSON.stringify({ read: true }),
+      }).catch(() => {});
+    },
+    async markAllNotificationsRead() {
+      const backend = await postWorkspaceBackend('notification', 'mark_all_read', {});
+      if (backend?.ok) return;
+      await fetch(`${baseUrl}/rest/v1/notifications?read=eq.false`, {
+        method: 'PATCH',
+        headers: buildHeaders(),
+        body: JSON.stringify({ read: true }),
+      }).catch(() => {});
+    },
+    async updateRolePermission(role, key, value) {
+      const backend = await postWorkspaceBackend('permission', 'toggle', {
+        payload: { role, key, value },
+      });
+      if (backend?.ok) return;
+      const colMap: Record<string, string> = {
+        recordVisits: 'record_visits',
+        manageHouseholds: 'manage_households',
+        manageFollowUps: 'manage_follow_ups',
+        viewAnalytics: 'view_analytics',
+        exportReports: 'export_reports',
+        manageTeam: 'manage_team',
+        manageCampaigns: 'manage_campaigns',
+        systemAdmin: 'system_admin',
+      };
+      const dbCol = colMap[key];
+      if (!dbCol) return;
+      await fetch(`${baseUrl}/rest/v1/role_permissions?role=eq.${encodeURIComponent(role)}`, {
+        method: 'PATCH',
+        headers: buildHeaders(),
+        body: JSON.stringify({ [dbCol]: value, updated_at: new Date().toISOString() }),
+      }).catch(() => {});
     },
     async syncPendingRecords(visits, followUps = []) {
       const pendingVisits = visits.filter((v) => !v.synced);
@@ -1380,7 +1641,32 @@ export const createSupabaseRestRepository = (
         syncedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
     },
-    async appendAuditLog(entry) {
+    async appendAuditLog(entry, actorId) {
+      const backend = await postWorkspaceBackend<SystemActivityLog>('log', 'create', {
+        payload: { ...entry, actorId },
+      });
+      if (backend?.ok && backend.data) return backend.data;
+
+      try {
+        const res = await fetch(`${baseUrl}/rest/v1/system_activity_logs`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            actor_id: toUuid(actorId),
+            actor_name: entry.actorName,
+            actor_role: entry.actorRole,
+            action: entry.action,
+            target: entry.target,
+            outcome: entry.outcome,
+          }),
+        });
+        if (res.ok) {
+          const rows = (await res.json()) as Array<Record<string, unknown>>;
+          return { ...entry, id: String(rows[0]?.id || `log-${Date.now()}`) };
+        }
+      } catch {
+        // Fallback locally
+      }
       return { ...entry, id: `log-${Date.now()}` };
     },
     async verifyAuthorizedSignIn(email, password) {
@@ -1575,6 +1861,19 @@ export const createSupabaseRestRepository = (
 };
 
 export const createPreviewRepository = (): QatraDataRepository => ({
+  async fetchWorkspace() {
+    return {
+      households: null,
+      childrenRecords: null,
+      visits: null,
+      followUps: null,
+      campaigns: null,
+      areas: null,
+      notifications: null,
+      logs: null,
+      roleMatrix: null,
+    };
+  },
   async fetchHouseholds() {
     return [];
   },
@@ -1673,7 +1972,16 @@ export const createPreviewRepository = (): QatraDataRepository => ({
   async createArea(payload) {
     return { ...payload, id: `area-${Date.now()}` };
   },
+  async createNotification(payload) {
+    return { ...payload, id: `notif-${Date.now()}` };
+  },
   async markNotificationRead() {
+    return;
+  },
+  async markAllNotificationsRead() {
+    return;
+  },
+  async updateRolePermission() {
     return;
   },
   async syncPendingRecords(visits, followUps = []) {

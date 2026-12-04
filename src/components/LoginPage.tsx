@@ -46,7 +46,11 @@ interface LoginPageProps {
   theme: ThemePreference;
   onLanguageChange: (lang: LanguageCode) => void;
   onThemeChange: (theme: ThemePreference) => void;
-  onLogin: (role: UserRole, email: string, options?: { skipProfileStep?: boolean }) => void;
+  onLogin: (
+    role: UserRole,
+    email: string,
+    options?: { skipProfileStep?: boolean; user?: UserAccount }
+  ) => void;
   onRegisterUser: (user: UserAccount) => void;
 }
 
@@ -280,7 +284,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       onRegisterUser(createdUser);
       setSessionPasswords((prev) => ({ ...prev, [emailTrim]: signUpPassword }));
       setIsSignUpBusy(false);
-      onLogin(assignedRole, emailTrim, { skipProfileStep: true });
+      onLogin(assignedRole, emailTrim, { skipProfileStep: true, user: createdUser });
     })();
   };
 

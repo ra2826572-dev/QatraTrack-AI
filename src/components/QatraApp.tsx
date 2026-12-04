@@ -301,17 +301,57 @@ export default function QatraApp() {
     let active = true;
     const loadRemote = async () => {
       try {
-        const remoteHouseholds = await dataRepository.fetchHouseholds();
-        if (!active) return;
-        if (Array.isArray(remoteHouseholds)) {
-          setHouseholds(remoteHouseholds);
-        }
-        const [remoteUsers, remoteVisits, remoteFollowUps] = await Promise.all([
+        const [workspace, remoteUsers] = await Promise.all([
+          dataRepository.fetchWorkspace(),
           dataRepository.fetchUsers(),
-          dataRepository.fetchVisits(),
-          dataRepository.fetchFollowUps(),
         ]);
         if (!active) return;
+
+        if (Array.isArray(workspace.households)) {
+          setHouseholds(workspace.households);
+        }
+        if (Array.isArray(workspace.childrenRecords)) {
+          setChildrenRecords(workspace.childrenRecords);
+        }
+        if (Array.isArray(workspace.visits)) {
+          const remoteVisits = workspace.visits;
+          setVisits((prev) => {
+            const unsyncedLocal = prev.filter((v) => !v.synced);
+            if (unsyncedLocal.length === 0) return remoteVisits;
+            const remoteIds = new Set(remoteVisits.map((rv) => rv.id));
+            return [
+              ...unsyncedLocal.filter((u) => !remoteIds.has(u.id)),
+              ...remoteVisits,
+            ];
+          });
+        }
+        if (Array.isArray(workspace.followUps)) {
+          const remoteFollowUps = workspace.followUps;
+          setFollowUps((prev) => {
+            const unsyncedLocal = prev.filter((f) => f.synced === false);
+            if (unsyncedLocal.length === 0) return remoteFollowUps;
+            const remoteIds = new Set(remoteFollowUps.map((rf) => rf.id));
+            return [
+              ...unsyncedLocal.filter((u) => !remoteIds.has(u.id)),
+              ...remoteFollowUps,
+            ];
+          });
+        }
+        if (Array.isArray(workspace.campaigns)) {
+          setCampaigns(workspace.campaigns);
+        }
+        if (Array.isArray(workspace.areas)) {
+          setAreas(workspace.areas);
+        }
+        if (Array.isArray(workspace.notifications)) {
+          setNotifications(workspace.notifications);
+        }
+        if (Array.isArray(workspace.logs)) {
+          setLogs(workspace.logs);
+        }
+        if (Array.isArray(workspace.roleMatrix) && workspace.roleMatrix.length > 0) {
+          setRoleMatrix(workspace.roleMatrix);
+        }
         if (Array.isArray(remoteUsers) && remoteUsers.length > 0) {
           setUsers((prev) => {
             const byIdentity = new Map<string, UserAccount>();
@@ -323,12 +363,6 @@ export default function QatraApp() {
             for (const ru of remoteUsers) byIdentity.set(keyOf(ru), ru);
             return Array.from(byIdentity.values());
           });
-        }
-        if (Array.isArray(remoteVisits)) {
-          setVisits(remoteVisits);
-        }
-        if (Array.isArray(remoteFollowUps)) {
-          setFollowUps(remoteFollowUps);
         }
       } catch {
         // Keep local IndexedDB records if remote tables are not yet provisioned or unreachable
@@ -584,25 +618,27 @@ export default function QatraApp() {
   const handleLogin = (
     role: UserRole,
     email: string,
-    options?: { skipProfileStep?: boolean }
+    options?: { skipProfileStep?: boolean; user?: UserAccount }
   ) => {
     const normalizedEmail = email.trim().toLowerCase();
     const skipProfile = Boolean(options?.skipProfileStep);
+    const providedUser = options?.user;
     setActiveRole(role);
     setActiveUserEmail(normalizedEmail);
-    setActiveUserId('');
-    setActiveUserName('');
-    setActiveUserPhone('');
+    setActiveUserId(providedUser?.id || '');
+    setActiveUserName(providedUser?.name || '');
+    setActiveUserPhone(providedUser?.phone || '');
     setActiveSessionToken('');
     setActiveView('dashboard');
     setProfileCompleted(skipProfile);
     setIsAuthenticated(true);
 
     writePersistedSession({
+      profileId: providedUser?.id || undefined,
       email: normalizedEmail,
       role,
-      username: '',
-      phone: '',
+      username: providedUser?.name || '',
+      phone: providedUser?.phone || '',
       profileCompleted: skipProfile,
       signedInAt: new Date().toISOString(),
     });
@@ -610,11 +646,12 @@ export default function QatraApp() {
     if (skipProfile) {
       showToast(
         `Signed in as ${
-          role === 'worker'
+          providedUser?.name ||
+          (role === 'worker'
             ? 'Field Worker'
             : role === 'supervisor'
             ? 'Area Supervisor'
-            : 'Program Administrator'
+            : 'Program Administrator')
         }.`
       );
     }
@@ -1393,10 +1430,39 @@ export default function QatraApp() {
     return true;
   };
 
-  const handleAddChild = (payload: Omit<ChildRecord, 'id'>) => {
-    const created: ChildRecord = { ...payload, id: `ch-${Date.now()}` };
+  const appendLog = (entry: Omit<SystemActivityLog, 'id'>) => {
+    const localId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setLogs((prev) => [{ ...entry, id: localId }, ...prev]);
+    if (isOnline && isSupabaseConfigured()) {
+      void dataRepository.appendAuditLog(entry, currentUser.id).catch(() => {});
+    }
+  };
+
+  const handleAddChild = async (payload: Omit<ChildRecord, 'id'>) => {
+    let created: ChildRecord = { ...payload, id: `ch-${Date.now()}` };
+    let savedRemote = false;
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        created = await dataRepository.addChildRecord(payload);
+        savedRemote = true;
+      } catch {
+        // Keep in local IndexedDB if offline or table missing
+      }
+    }
     setChildrenRecords((prev) => [created, ...prev]);
-    showToast(`Child record added for ${created.childName}.`);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: savedRemote ? 'Registered child record in Supabase' : 'Registered child record',
+      target: `${created.childName} (${created.householdCode})`,
+      outcome: 'Success',
+    });
+    showToast(
+      savedRemote
+        ? `Child record saved to Supabase for ${created.childName}.`
+        : `Child record added for ${created.childName}.`
+    );
   };
 
   const handleScheduleQuickFollowUp = async (e: React.FormEvent) => {
@@ -1757,25 +1823,26 @@ export default function QatraApp() {
                 }
               }
               setUsers((prev) => {
-                const filtered = prev.filter(
-                  (existing) => existing.email.toLowerCase() !== createdUser.email.toLowerCase()
-                );
+                const digits = (createdUser.phone || '').replace(/\D/g, '');
+                const filtered = prev.filter((existing) => {
+                  const sameEmail =
+                    existing.email.toLowerCase() === createdUser.email.toLowerCase();
+                  if (!sameEmail) return true;
+                  const existingDigits = (existing.phone || '').replace(/\D/g, '');
+                  return digits ? existingDigits !== digits : false;
+                });
                 return [createdUser, ...filtered];
               });
-              setLogs((prev) => [
-                {
-                  id: `log-${Date.now()}`,
-                  timestamp: new Date().toLocaleString(),
-                  actorName: currentUser.name,
-                  actorRole: currentUser.role,
-                  action: savedRemote
-                    ? 'Created user account in Supabase'
-                    : 'Created user account',
-                  target: createdUser.email,
-                  outcome: 'Success',
-                },
-                ...prev,
-              ]);
+              appendLog({
+                timestamp: new Date().toLocaleString(),
+                actorName: currentUser.name,
+                actorRole: currentUser.role,
+                action: savedRemote
+                  ? 'Created user account in Supabase'
+                  : 'Created user account',
+                target: createdUser.email,
+                outcome: 'Success',
+              });
               showToast(
                 savedRemote
                   ? `User ${createdUser.name} saved to Supabase.`
@@ -1794,51 +1861,94 @@ export default function QatraApp() {
                   u.id === userId ? { ...u, status: nextStatus } : u
                 )
               );
+              if (targetUser) {
+                appendLog({
+                  timestamp: new Date().toLocaleString(),
+                  actorName: currentUser.name,
+                  actorRole: currentUser.role,
+                  action: `Updated user status to ${nextStatus}`,
+                  target: targetUser.email,
+                  outcome: 'Success',
+                });
+              }
               showToast('User account status updated.');
             }}
-            onAddCampaign={(c) => {
-              setCampaigns((prev) => [{ ...c, id: `cmp-${Date.now()}` }, ...prev]);
-              setLogs((prev) => [
-                {
-                  id: `log-${Date.now()}`,
-                  timestamp: new Date().toLocaleString(),
-                  actorName: currentUser.name,
-                  actorRole: currentUser.role,
-                  action: 'Created campaign',
-                  target: c.code,
-                  outcome: 'Success',
-                },
-                ...prev,
-              ]);
-              showToast(`Campaign ${c.code} created.`);
+            onAddCampaign={async (c) => {
+              let createdCampaign: Campaign = { ...c, id: `cmp-${Date.now()}` };
+              let savedRemote = false;
+              if (isOnline && isSupabaseConfigured()) {
+                try {
+                  createdCampaign = await dataRepository.createCampaign(c);
+                  savedRemote = true;
+                } catch {
+                  // Keep local campaign in IndexedDB if offline or table error
+                }
+              }
+              setCampaigns((prev) => [createdCampaign, ...prev]);
+              appendLog({
+                timestamp: new Date().toLocaleString(),
+                actorName: currentUser.name,
+                actorRole: currentUser.role,
+                action: savedRemote ? 'Created campaign in Supabase' : 'Created campaign',
+                target: createdCampaign.code,
+                outcome: 'Success',
+              });
+              showToast(
+                savedRemote
+                  ? `Campaign ${createdCampaign.code} saved to Supabase.`
+                  : `Campaign ${createdCampaign.code} created.`
+              );
             }}
-            onAddArea={(a) => {
-              setAreas((prev) => [{ ...a, id: `area-${Date.now()}` }, ...prev]);
-              setLogs((prev) => [
-                {
-                  id: `log-${Date.now()}`,
-                  timestamp: new Date().toLocaleString(),
-                  actorName: currentUser.name,
-                  actorRole: currentUser.role,
-                  action: 'Added area sector',
-                  target: a.name,
-                  outcome: 'Success',
-                },
-                ...prev,
-              ]);
-              showToast(`Sector ${a.name} added.`);
+            onAddArea={async (a) => {
+              let createdArea: AreaSector = { ...a, id: `area-${Date.now()}` };
+              let savedRemote = false;
+              if (isOnline && isSupabaseConfigured()) {
+                try {
+                  createdArea = await dataRepository.createArea(a);
+                  savedRemote = true;
+                } catch {
+                  // Keep local area in IndexedDB if offline or table error
+                }
+              }
+              setAreas((prev) => [createdArea, ...prev]);
+              appendLog({
+                timestamp: new Date().toLocaleString(),
+                actorName: currentUser.name,
+                actorRole: currentUser.role,
+                action: savedRemote ? 'Added area sector in Supabase' : 'Added area sector',
+                target: createdArea.name,
+                outcome: 'Success',
+              });
+              showToast(
+                savedRemote
+                  ? `Sector ${createdArea.name} saved to Supabase.`
+                  : `Sector ${createdArea.name} added.`
+              );
             }}
             onTogglePermission={(role, key) => {
+              const targetMatrix = roleMatrix.find((rm) => rm.role === role);
+              const nextVal = targetMatrix ? !targetMatrix.permissions[key] : true;
               setRoleMatrix((prev) =>
                 prev.map((rm) =>
                   rm.role === role
                     ? {
                         ...rm,
-                        permissions: { ...rm.permissions, [key]: !rm.permissions[key] },
+                        permissions: { ...rm.permissions, [key]: nextVal },
                       }
                     : rm
                 )
               );
+              if (isOnline && isSupabaseConfigured()) {
+                void dataRepository.updateRolePermission(role, key, nextVal).catch(() => {});
+              }
+              appendLog({
+                timestamp: new Date().toLocaleString(),
+                actorName: currentUser.name,
+                actorRole: currentUser.role,
+                action: `Updated ${role} permission (${key}: ${nextVal ? 'Enabled' : 'Disabled'})`,
+                target: role,
+                outcome: 'Success',
+              });
               showToast(`Updated ${role} permission setting.`);
             }}
           />
@@ -1858,13 +1968,19 @@ export default function QatraApp() {
         {activeView === 'notifications' && (
           <NotificationsView
             notifications={notifications}
-            onMarkRead={(id) =>
+            onMarkRead={(id) => {
               setNotifications((prev) =>
                 prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-              )
-            }
+              );
+              if (isOnline && isSupabaseConfigured()) {
+                void dataRepository.markNotificationRead(id).catch(() => {});
+              }
+            }}
             onMarkAllRead={() => {
               setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+              if (isOnline && isSupabaseConfigured()) {
+                void dataRepository.markAllNotificationsRead().catch(() => {});
+              }
               showToast('All notifications marked read.');
             }}
             onNavigate={setActiveView}
