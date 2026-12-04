@@ -735,6 +735,24 @@ export interface QatraDataRepository {
     syncedAt: string;
   }>;
   appendAuditLog(entry: Omit<SystemActivityLog, 'id'>): Promise<SystemActivityLog>;
+  verifyAuthorizedSignIn(
+    email: string,
+    password: string
+  ): Promise<{
+    allowed: boolean;
+    email: string;
+    role: UserAccount['role'] | '';
+    name: string;
+    phone: string;
+    assignedArea: string;
+    profileCompleted: boolean;
+  } | null>;
+  saveSignInProfile(payload: {
+    email: string;
+    role: UserAccount['role'];
+    username: string;
+    phone: string;
+  }): Promise<{ id: string; name: string; phone: string; savedToRemote: boolean }>;
 }
 
 interface SupabaseHouseholdRow {
@@ -1251,6 +1269,55 @@ export const createSupabaseRestRepository = (
     async appendAuditLog(entry) {
       return { ...entry, id: `log-${Date.now()}` };
     },
+    async verifyAuthorizedSignIn(email, password) {
+      try {
+        const res = await fetch(`${baseUrl}/rest/v1/rpc/verify_authorized_login`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            p_email: email.trim().toLowerCase(),
+            p_password: password,
+          }),
+        });
+        if (!res.ok) return null;
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        const first = Array.isArray(rows) ? rows[0] : rows;
+        if (!first) return null;
+        return {
+          allowed: Boolean(first.allowed),
+          email: String(first.email || email),
+          role: (String(first.role || '') as UserAccount['role']) || '',
+          name: String(first.name || ''),
+          phone: String(first.phone || ''),
+          assignedArea: String(first.assigned_area || 'Unassigned'),
+          profileCompleted: Boolean(first.profile_completed),
+        };
+      } catch {
+        return null;
+      }
+    },
+    async saveSignInProfile(payload) {
+      const res = await fetch(`${baseUrl}/rest/v1/rpc/save_signin_profile`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        body: JSON.stringify({
+          p_email: payload.email.trim().toLowerCase(),
+          p_role: payload.role,
+          p_username: payload.username.trim(),
+          p_phone: payload.phone.trim(),
+        }),
+      });
+      if (!res.ok) {
+        throw new Error('Failed to save profile to Supabase.');
+      }
+      const row = (await res.json()) as Record<string, unknown>;
+      return {
+        id: String(row?.id || `usr-${Date.now()}`),
+        name: String(row?.name || payload.username.trim()),
+        phone: String(row?.phone || payload.phone.trim()),
+        savedToRemote: true,
+      };
+    },
   };
 };
 
@@ -1362,6 +1429,17 @@ export const createPreviewRepository = (): QatraDataRepository => ({
   },
   async appendAuditLog(entry) {
     return { ...entry, id: `log-${Date.now()}` };
+  },
+  async verifyAuthorizedSignIn() {
+    return null;
+  },
+  async saveSignInProfile(payload) {
+    return {
+      id: `usr-${Date.now()}`,
+      name: payload.username.trim(),
+      phone: payload.phone.trim(),
+      savedToRemote: false,
+    };
   },
 });
 

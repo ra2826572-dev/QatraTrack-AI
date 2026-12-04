@@ -34,6 +34,9 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { BrandLogo } from './BrandLogo';
 import { ModalShell, PWAInstallButton } from './ui/CommonUI';
+import { createDataRepository, isSupabaseConfigured } from '../services/dataService';
+
+const authRepository = createDataRepository();
 
 const POLIO_WORKER_HERO_IMG = '/images/polio_worker_hero_1796212306511.jpg';
 
@@ -43,7 +46,7 @@ interface LoginPageProps {
   theme: ThemePreference;
   onLanguageChange: (lang: LanguageCode) => void;
   onThemeChange: (theme: ThemePreference) => void;
-  onLogin: (role: UserRole, email: string) => void;
+  onLogin: (role: UserRole, email: string, options?: { skipProfileStep?: boolean }) => void;
   onRegisterUser: (user: UserAccount) => void;
 }
 
@@ -144,7 +147,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       : `${label}.`;
   }, [signUpPassword, pwScore]);
 
-  const handleSignInSubmit = (e: React.FormEvent) => {
+  const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const em = signInEmail.trim().toLowerCase();
     const errs: { email?: string; password?: string } = {};
@@ -159,12 +162,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     if (Object.keys(errs).length > 0) return;
 
     setIsSignInBusy(true);
-    window.setTimeout(() => {
-      const builtinAccount = BUILTIN_ACCOUNTS[em];
+    try {
       let matchedRole: UserRole | null = null;
 
-      if (builtinAccount && builtinAccount.password === signInPassword) {
-        matchedRole = builtinAccount.role;
+      if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+        const remoteResult = await authRepository.verifyAuthorizedSignIn(em, signInPassword);
+        if (remoteResult !== null) {
+          if (remoteResult.allowed && remoteResult.role) {
+            matchedRole = remoteResult.role;
+          } else {
+            setIsSignInBusy(false);
+            setSignInErrors({
+              email: 'Not allowed: Unrecognized email or password.',
+              password: 'Not allowed: Incorrect password for this account.',
+            });
+            return;
+          }
+        }
+      }
+
+      if (!matchedRole) {
+        const builtinAccount = BUILTIN_ACCOUNTS[em];
+        if (builtinAccount && builtinAccount.password === signInPassword) {
+          matchedRole = builtinAccount.role;
+        }
       }
 
       if (!matchedRole) {
@@ -178,7 +199,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
       setIsSignInBusy(false);
       onLogin(matchedRole, em);
-    }, 400);
+    } catch {
+      setIsSignInBusy(false);
+      setSignInErrors({
+        email: 'Unable to verify credentials right now.',
+      });
+    }
   };
 
   const handleSignUpSubmit = (e: React.FormEvent) => {
@@ -245,7 +271,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       onRegisterUser(newUser);
       setSessionPasswords((prev) => ({ ...prev, [emailTrim]: signUpPassword }));
       setIsSignUpBusy(false);
-      onLogin(assignedRole, emailTrim);
+      onLogin(assignedRole, emailTrim, { skipProfileStep: true });
     }, 500);
   };
 

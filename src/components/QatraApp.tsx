@@ -55,6 +55,7 @@ import {
 } from '../services/dataService';
 import { loadWorkspaceState, saveWorkspaceState } from '../services/indexedDbStore';
 import { LoginPage } from './LoginPage';
+import { PostSignInProfilePage } from './PostSignInProfilePage';
 import { AppShell } from './AppShell';
 import { WorkerDashboard } from './dashboards/WorkerDashboard';
 import { SupervisorDashboard } from './dashboards/SupervisorDashboard';
@@ -74,6 +75,7 @@ const dataRepository = createDataRepository();
 
 export default function QatraApp() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [profileCompleted, setProfileCompleted] = useState(false);
   const [activeRole, setActiveRole] = useState<UserRole>('supervisor');
   const [activeView, setActiveView] = useState<AppNavView>('dashboard');
   const [language, setLanguage] = useState<LanguageCode>('en');
@@ -413,19 +415,108 @@ export default function QatraApp() {
     root.classList.toggle('dark', shouldDark);
   }, [theme]);
 
-  const handleLogin = (role: UserRole, email: string) => {
+  const handleLogin = (
+    role: UserRole,
+    email: string,
+    options?: { skipProfileStep?: boolean }
+  ) => {
     setActiveRole(role);
     setActiveUserEmail(email);
     setActiveView('dashboard');
+    setProfileCompleted(Boolean(options?.skipProfileStep));
     setIsAuthenticated(true);
+    if (options?.skipProfileStep) {
+      showToast(
+        `Signed in as ${
+          role === 'worker'
+            ? 'Field Worker'
+            : role === 'supervisor'
+            ? 'Area Supervisor'
+            : 'Program Administrator'
+        }.`
+      );
+    }
+  };
+
+  const handleLogout = () => {
+    setIsAuthenticated(false);
+    setProfileCompleted(false);
+    setActiveUserEmail('');
+  };
+
+  const upsertCurrentUserProfile = (username: string, phone: string) => {
+    const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
+    setUsers((prev) => {
+      const existingIndex = prev.findIndex(
+        (u) => u.email.toLowerCase() === emailNormalized || u.id === currentUser.id
+      );
+      if (existingIndex >= 0) {
+        return prev.map((u, idx) =>
+          idx === existingIndex
+            ? { ...u, name: username, phone, lastActive: 'Active now' }
+            : u
+        );
+      }
+      const newAccount: UserAccount = {
+        id: `usr-${Date.now()}`,
+        name: username,
+        email: emailNormalized,
+        role: activeRole,
+        assignedArea:
+          activeRole === 'admin' ? 'Central Administration' : 'Unassigned',
+        phone,
+        avatarUrl:
+          activeRole === 'admin'
+            ? ASSET_PATHS.avatarAdmin
+            : activeRole === 'supervisor'
+            ? ASSET_PATHS.avatarSupervisor
+            : ASSET_PATHS.avatarWorker,
+        status: 'Active',
+        lastActive: 'Active now',
+      };
+      return [newAccount, ...prev];
+    });
+  };
+
+  const handleCompletePostSignInProfile = async (username: string, phone: string) => {
+    const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
+    let savedToRemote = false;
+
+    if (isOnline && isSupabaseConfigured()) {
+      try {
+        const res = await dataRepository.saveSignInProfile({
+          email: emailNormalized,
+          role: activeRole,
+          username,
+          phone,
+        });
+        savedToRemote = res.savedToRemote;
+      } catch {
+        // Keep local IndexedDB profile update if remote RPC is not yet executed
+      }
+    }
+
+    upsertCurrentUserProfile(username, phone);
+    setLogs((prev) => [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleString(),
+        actorName: username,
+        actorRole: activeRole,
+        action: savedToRemote
+          ? 'Saved username and phone number to Supabase after sign in'
+          : 'Verified username and phone number on sign in',
+        target: emailNormalized,
+        outcome: 'Success',
+      },
+      ...prev,
+    ]);
+    setProfileCompleted(true);
+    setActiveView('dashboard');
     showToast(
-      `Signed in as ${
-        role === 'worker'
-          ? 'Field Worker'
-          : role === 'supervisor'
-          ? 'Area Supervisor'
-          : 'Program Administrator'
-      }.`
+      savedToRemote
+        ? `Welcome, ${username}! Profile saved to Supabase & Dashboard opened.`
+        : `Welcome, ${username}! Dashboard opened.`
     );
   };
 
@@ -1223,6 +1314,27 @@ export default function QatraApp() {
     );
   }
 
+  if (!profileCompleted) {
+    const matchedUser = users.find(
+      (u) => activeUserEmail && u.email.toLowerCase() === activeUserEmail.toLowerCase()
+    );
+    const hasSavedPhone = Boolean(matchedUser?.phone && matchedUser.phone.trim());
+    return (
+      <PostSignInProfilePage
+        email={activeUserEmail || currentUser.email}
+        role={activeRole}
+        initialName={hasSavedPhone && matchedUser ? matchedUser.name : ''}
+        initialPhone={hasSavedPhone && matchedUser ? matchedUser.phone : ''}
+        language={language}
+        theme={theme}
+        onLanguageChange={setLanguage}
+        onThemeChange={setTheme}
+        onComplete={handleCompletePostSignInProfile}
+        onBackToSignIn={handleLogout}
+      />
+    );
+  }
+
   const unreadNotifications = notifications.filter((n) => !n.read).length;
   const activeCampaign = campaigns.find((c) => c.status === 'Active') || campaigns[0];
   const authorizedHouseholds = getAuthorizedHouseholdsForUser(
@@ -1267,7 +1379,7 @@ export default function QatraApp() {
         onGlobalSearchChange={setGlobalSearch}
         onCampaignDateFilterChange={setCampaignDateFilter}
         onNavigate={(v) => setActiveView(v)}
-        onLogout={() => setIsAuthenticated(false)}
+        onLogout={handleLogout}
       >
         {activeView === 'dashboard' && activeRole === 'worker' && (
           <WorkerDashboard
@@ -1523,11 +1635,9 @@ export default function QatraApp() {
             onLanguageChange={setLanguage}
             onThemeChange={setTheme}
             onUpdateProfile={(name, phone) => {
-              setUsers((prev) =>
-                prev.map((u) => (u.id === currentUser.id ? { ...u, name, phone } : u))
-              );
+              upsertCurrentUserProfile(name, phone);
             }}
-            onLogout={() => setIsAuthenticated(false)}
+            onLogout={handleLogout}
           />
         )}
       </AppShell>
