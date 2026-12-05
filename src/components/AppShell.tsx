@@ -113,8 +113,16 @@ export const AppShell: React.FC<AppShellProps> = ({
         { key: 'admin-roles', label: t.nav.roles, icon: <Shield className="w-4 h-4" /> },
         { key: 'campaigns', label: t.nav.campaigns, icon: <Flag className="w-4 h-4" /> },
         { key: 'admin-areas', label: t.nav.areas, icon: <Map className="w-4 h-4" /> },
-        { key: 'admin-logs', label: t.nav.logs, icon: <Activity className="w-4 h-4" /> },
         { key: 'households', label: t.nav.households, icon: <Home className="w-4 h-4" /> },
+        { key: 'visits', label: t.nav.visits, icon: <ClipboardPlus className="w-4 h-4" /> },
+        { key: 'children', label: t.nav.children, icon: <Baby className="w-4 h-4" /> },
+        {
+          key: 'followups',
+          label: t.nav.followups,
+          icon: <CalendarClock className="w-4 h-4" />,
+          badgeCount: pendingFollowUpsCount,
+        },
+        { key: 'admin-logs', label: t.nav.logs, icon: <Activity className="w-4 h-4" /> },
         { key: 'reports', label: t.nav.reports, icon: <FileBarChart2 className="w-4 h-4" /> },
         {
           key: 'notifications',
@@ -122,6 +130,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           icon: <Bell className="w-4 h-4" />,
           badgeCount: unreadNotifications,
         },
+        { key: 'sync', label: t.nav.sync, icon: <Wifi className="w-4 h-4" /> },
         { key: 'settings', label: t.nav.settings, icon: <Settings className="w-4 h-4" /> },
       ];
     }

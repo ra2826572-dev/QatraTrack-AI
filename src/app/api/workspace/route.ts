@@ -90,13 +90,18 @@ function mapChild(row: Record<string, unknown>) {
   };
 }
 
-function mapVisit(row: Record<string, unknown>) {
+function mapVisit(
+  row: Record<string, unknown>,
+  hhLookup?: Map<string, { headOfHousehold: string; assignedArea: string }>
+) {
+  const hhId = String(row.household_id || '');
+  const hhMeta = hhLookup?.get(hhId);
   return {
     id: String(row.id),
-    householdId: String(row.household_id || ''),
+    householdId: hhId,
     householdCode: String(row.household_code || ''),
-    headOfHousehold: '',
-    assignedArea: '',
+    headOfHousehold: hhMeta?.headOfHousehold || '',
+    assignedArea: hhMeta?.assignedArea || '',
     campaignId: row.campaign_id ? String(row.campaign_id) : '',
     campaignName: String(row.campaign_name || ''),
     visitDate: String(row.visit_date || ''),
@@ -296,11 +301,24 @@ export async function GET() {
       return Array.isArray(data) ? data.map(mapper) : [];
     };
 
+    const households = await parseList(hhRes, mapHousehold);
+    const hhLookup = new Map<string, { headOfHousehold: string; assignedArea: string }>();
+    if (households) {
+      for (const h of households) {
+        hhLookup.set(h.id, { headOfHousehold: h.headOfHousehold, assignedArea: h.assignedArea });
+      }
+    }
+
+    const rawVisits = visRes.ok
+      ? ((await visRes.json()) as Array<Record<string, unknown>>)
+      : null;
+    const visits = Array.isArray(rawVisits) ? rawVisits.map((r) => mapVisit(r, hhLookup)) : null;
+
     return NextResponse.json({
       ok: true,
-      households: await parseList(hhRes, mapHousehold),
+      households,
       childrenRecords: await parseList(chRes, mapChild),
-      visits: await parseList(visRes, mapVisit),
+      visits,
       followUps: await parseList(fuRes, mapFollowUp),
       campaigns: await parseList(cmpRes, mapCampaign),
       areas: await parseList(areaRes, mapArea),
@@ -314,6 +332,26 @@ export async function GET() {
       { status: 500 }
     );
   }
+}
+
+async function resolveHouseholdUuid(
+  url: string,
+  headers: Record<string, string>,
+  householdId: unknown,
+  householdCode: unknown
+): Promise<string | null> {
+  const direct = toUuid(householdId);
+  if (direct) return direct;
+  const code = typeof householdCode === 'string' ? householdCode.trim() : '';
+  if (!code) return null;
+  const res = await sbFetch(
+    url,
+    headers,
+    `households?household_code=eq.${encodeURIComponent(code)}&select=id&limit=1`
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as Array<Record<string, unknown>>;
+  return rows[0]?.id ? toUuid(String(rows[0].id)) : null;
 }
 
 export async function POST(request: NextRequest) {
@@ -374,7 +412,10 @@ export async function POST(request: NextRequest) {
       }
 
       if (action === 'update') {
-        const id = String(body.id || '').trim();
+        const id = toUuid(body.id) || (await resolveHouseholdUuid(url, headers, body.id, payload.householdCode));
+        if (!id) {
+          return NextResponse.json({ ok: false, error: 'Household UUID not found.' }, { status: 400 });
+        }
         const res = await sbFetch(url, headers, `households?id=eq.${encodeURIComponent(id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -395,7 +436,17 @@ export async function POST(request: NextRequest) {
             ...(payload.eligibleChildrenCount !== undefined
               ? { eligible_children_count: Number(payload.eligibleChildrenCount) }
               : {}),
+            ...(payload.lastVisitDate !== undefined
+              ? {
+                  last_visit_date:
+                    payload.lastVisitDate && payload.lastVisitDate !== 'Not visited'
+                      ? payload.lastVisitDate
+                      : null,
+                }
+              : {}),
             ...(payload.visitStatus !== undefined ? { visit_status: payload.visitStatus } : {}),
+            ...(payload.followUpStatus !== undefined ? { follow_up_status: payload.followUpStatus } : {}),
+            ...(payload.followUpDate !== undefined ? { follow_up_date: payload.followUpDate || null } : {}),
             ...(payload.notes !== undefined ? { notes: payload.notes || null } : {}),
             ...(payload.gpsTag !== undefined ? { gps_tag: payload.gpsTag || null } : {}),
             ...(payload.archived !== undefined ? { archived: Boolean(payload.archived) } : {}),
@@ -428,10 +479,22 @@ export async function POST(request: NextRequest) {
 
     if (entity === 'visit') {
       if (action === 'create') {
+        const resolvedHouseholdId = await resolveHouseholdUuid(
+          url,
+          headers,
+          payload.householdId,
+          payload.householdCode
+        );
+        if (!resolvedHouseholdId) {
+          return NextResponse.json(
+            { ok: false, error: 'Linked household must exist in Supabase before recording a visit.' },
+            { status: 400 }
+          );
+        }
         const res = await sbFetch(url, headers, 'field_visits', {
           method: 'POST',
           body: JSON.stringify({
-            household_id: toUuid(payload.householdId),
+            household_id: resolvedHouseholdId,
             household_code: String(payload.householdCode || ''),
             campaign_id: toUuid(payload.campaignId),
             campaign_name: String(payload.campaignName || ''),
@@ -458,7 +521,10 @@ export async function POST(request: NextRequest) {
       }
 
       if (action === 'update') {
-        const id = String(body.id || '').trim();
+        const id = toUuid(body.id);
+        if (!id) {
+          return NextResponse.json({ ok: false, error: 'Invalid visit UUID.' }, { status: 400 });
+        }
         const res = await sbFetch(url, headers, `field_visits?id=eq.${encodeURIComponent(id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
@@ -494,10 +560,22 @@ export async function POST(request: NextRequest) {
     }
 
     if (entity === 'child' && action === 'create') {
+      const resolvedHouseholdId = await resolveHouseholdUuid(
+        url,
+        headers,
+        payload.householdId,
+        payload.householdCode
+      );
+      if (!resolvedHouseholdId) {
+        return NextResponse.json(
+          { ok: false, error: 'Linked household must exist in Supabase before adding a child record.' },
+          { status: 400 }
+        );
+      }
       const res = await sbFetch(url, headers, 'children_records', {
         method: 'POST',
         body: JSON.stringify({
-          household_id: toUuid(payload.householdId),
+          household_id: resolvedHouseholdId,
           household_code: String(payload.householdCode || ''),
           child_name: String(payload.childName || '').trim(),
           age_months: Number(payload.ageMonths ?? 0),
@@ -519,10 +597,22 @@ export async function POST(request: NextRequest) {
 
     if (entity === 'followup') {
       if (action === 'create') {
+        const resolvedHouseholdId = await resolveHouseholdUuid(
+          url,
+          headers,
+          payload.householdId,
+          payload.householdCode
+        );
+        if (!resolvedHouseholdId) {
+          return NextResponse.json(
+            { ok: false, error: 'Linked household must exist in Supabase before scheduling a follow-up.' },
+            { status: 400 }
+          );
+        }
         const res = await sbFetch(url, headers, 'follow_ups', {
           method: 'POST',
           body: JSON.stringify({
-            household_id: toUuid(payload.householdId),
+            household_id: resolvedHouseholdId,
             household_code: String(payload.householdCode || ''),
             head_of_household: String(payload.headOfHousehold || ''),
             assigned_area: String(payload.assignedArea || 'Unassigned'),
@@ -538,6 +628,17 @@ export async function POST(request: NextRequest) {
             priority: payload.priority === 'Normal' ? 'Normal' : 'High',
             eligible_children: Number(payload.eligibleChildren ?? 0),
             last_attempt_notes: String(payload.lastAttemptNotes || ''),
+            ...(payload.revisitDate ? { revisit_date: String(payload.revisitDate) } : {}),
+            ...(payload.revisitTime ? { revisit_time: String(payload.revisitTime) } : {}),
+            ...(payload.revisitOutcomeStatus ? { revisit_outcome_status: String(payload.revisitOutcomeStatus) } : {}),
+            ...(payload.revisitVerifiedStatus ? { revisit_verified_status: String(payload.revisitVerifiedStatus) } : {}),
+            ...(typeof payload.revisitVaccinatedCount === 'number'
+              ? { revisit_vaccinated_count: payload.revisitVaccinatedCount }
+              : {}),
+            ...(payload.revisitMissedReason ? { revisit_missed_reason: String(payload.revisitMissedReason) } : {}),
+            ...(payload.revisitResultNotes ? { revisit_result_notes: String(payload.revisitResultNotes) } : {}),
+            ...(payload.revisitRecordedBy ? { revisit_recorded_by: String(payload.revisitRecordedBy) } : {}),
+            ...(toUuid(payload.revisitVisitId) ? { revisit_visit_id: toUuid(payload.revisitVisitId) } : {}),
           }),
         });
         if (!res.ok) {
@@ -568,7 +669,10 @@ export async function POST(request: NextRequest) {
       }
 
       if (action === 'update') {
-        const id = String(body.id || '').trim();
+        const id = toUuid(body.id);
+        if (!id) {
+          return NextResponse.json({ ok: false, error: 'Invalid follow-up UUID.' }, { status: 400 });
+        }
         const historyEntry = (body.historyEntry && typeof body.historyEntry === 'object'
           ? body.historyEntry
           : null) as Record<string, unknown> | null;

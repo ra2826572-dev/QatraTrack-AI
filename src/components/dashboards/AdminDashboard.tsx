@@ -3,7 +3,11 @@
 import React from 'react';
 import {
   Activity,
+  Baby,
+  CalendarClock,
+  ClipboardPlus,
   Flag,
+  Home,
   Map,
   Shield,
   UserCheck,
@@ -13,6 +17,10 @@ import {
   AppNavView,
   AreaSector,
   Campaign,
+  ChildRecord,
+  FieldVisit,
+  FollowUpTask,
+  Household,
   SystemActivityLog,
   UserAccount,
 } from '../../types/qatra';
@@ -22,6 +30,10 @@ interface AdminDashboardProps {
   users: UserAccount[];
   campaigns: Campaign[];
   areas: AreaSector[];
+  households: Household[];
+  visits: FieldVisit[];
+  childrenRecords: ChildRecord[];
+  followUps: FollowUpTask[];
   logs: SystemActivityLog[];
   onNavigate: (view: AppNavView) => void;
 }
@@ -30,12 +42,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   users,
   campaigns,
   areas,
+  households,
+  visits,
+  childrenRecords,
+  followUps,
   logs,
   onNavigate,
 }) => {
   const activeWorkers = users.filter((u) => u.role === 'worker' && u.status === 'Active').length;
   const supervisors = users.filter((u) => u.role === 'supervisor').length;
   const activeCampaigns = campaigns.filter((c) => c.status === 'Active').length;
+  const pendingFollowUps = followUps.filter((f) => f.status !== 'Completed').length;
 
   return (
     <div className="space-y-6">
@@ -71,44 +88,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <KpiCard
           label="Total Users"
           value={users.length}
-          subtitle="Workers, supervisors, admins"
+          subtitle={`${activeWorkers} active workers · ${supervisors} supervisors`}
           icon={<Users className="w-5 h-5" />}
           accentTone="navy"
           onClick={() => onNavigate('admin-users')}
         />
         <KpiCard
-          label="Active Workers"
-          value={activeWorkers}
-          subtitle="Assigned across sectors"
-          icon={<UserCheck className="w-5 h-5" />}
+          label="Field Visits"
+          value={visits.length}
+          subtitle={`${households.length} registered households`}
+          icon={<ClipboardPlus className="w-5 h-5" />}
           accentTone="emerald"
-          onClick={() => onNavigate('admin-users')}
+          onClick={() => onNavigate('visits')}
         />
         <KpiCard
-          label="Supervisors"
-          value={supervisors}
-          subtitle="Zone & UC oversight"
-          icon={<Shield className="w-5 h-5" />}
+          label="Child Records"
+          value={childrenRecords.length}
+          subtitle="Under-5 verified entries"
+          icon={<Baby className="w-5 h-5" />}
           accentTone="blue"
-          onClick={() => onNavigate('admin-roles')}
+          onClick={() => onNavigate('children')}
         />
         <KpiCard
-          label="Active Campaigns"
-          value={activeCampaigns}
+          label="Follow-ups"
+          value={followUps.length}
           subtitle={
-            campaigns.length === 0
-              ? 'No active campaigns'
-              : `${campaigns.length} total rounds tracked`
+            pendingFollowUps > 0
+              ? `${pendingFollowUps} pending revisits`
+              : `${activeCampaigns} active campaigns`
           }
-          icon={<Flag className="w-5 h-5" />}
+          icon={<CalendarClock className="w-5 h-5" />}
           accentTone="amber"
-          onClick={() => onNavigate('campaigns')}
+          onClick={() => onNavigate('followups')}
         />
       </section>
 
-      {/* Admin Governance Modules Grid */}
+      {/* Admin Governance & Field Operations Modules Grid */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[
+          {
+            title: 'Households Registry',
+            desc: 'Inspect all registered households, assigned workers, and vaccination coverage.',
+            meta: `${households.length} households`,
+            icon: <Home className="w-5 h-5" />,
+            view: 'households' as AppNavView,
+          },
+          {
+            title: 'Field Visits',
+            desc: 'Review every recorded field visit, observed dose counts, and sync status.',
+            meta: `${visits.length} visits`,
+            icon: <ClipboardPlus className="w-5 h-5" />,
+            view: 'visits' as AppNavView,
+          },
+          {
+            title: 'Child Records',
+            desc: 'Inspect all registered children under 59 months and finger-mark verification.',
+            meta: `${childrenRecords.length} children`,
+            icon: <Baby className="w-5 h-5" />,
+            view: 'children' as AppNavView,
+          },
+          {
+            title: 'Follow-ups Queue',
+            desc: 'Monitor due today, overdue, and completed household revisit tasks.',
+            meta: `${followUps.length} tasks`,
+            icon: <CalendarClock className="w-5 h-5" />,
+            view: 'followups' as AppNavView,
+          },
           {
             title: 'User Management',
             desc: 'Provision worker, supervisor, and admin accounts and update assignments.',

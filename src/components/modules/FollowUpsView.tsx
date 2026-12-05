@@ -64,6 +64,7 @@ interface FollowUpsViewProps {
   onSaveFollowUpUpdate: (id: string, payload: FollowUpSaveUpdatePayload) => Promise<boolean> | boolean;
   onRecordVisitForHousehold: (householdId: string) => void;
   onSyncPendingNow: () => Promise<void> | void;
+  onOpenScheduleFollowUp?: () => void;
 }
 
 type SortKey = 'due-asc' | 'due-desc' | 'priority' | 'household-asc' | 'status';
@@ -82,6 +83,7 @@ export const FollowUpsView: React.FC<FollowUpsViewProps> = ({
   onSaveFollowUpUpdate,
   onRecordVisitForHousehold,
   onSyncPendingNow,
+  onOpenScheduleFollowUp,
 }) => {
   const todayStr = getTodayIsoDate();
   const canManage = canUserManageFollowUps(currentUser, roleMatrix);
@@ -396,6 +398,17 @@ export const FollowUpsView: React.FC<FollowUpsViewProps> = ({
             {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <CloudOff className="w-3.5 h-3.5" />}
             <span>{isOnline ? 'Online · Auto-Sync Active' : 'Offline · IndexedDB Queue'}</span>
           </div>
+
+          {canManage && onOpenScheduleFollowUp && (
+            <button
+              type="button"
+              onClick={onOpenScheduleFollowUp}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F2744] hover:bg-blue-900 text-white px-3.5 py-2 text-xs font-semibold min-h-[42px] cursor-pointer"
+            >
+              <ClipboardPlus className="w-3.5 h-3.5" />
+              <span>Schedule Follow-up</span>
+            </button>
+          )}
 
           {counts.pendingSync > 0 && (
             <button

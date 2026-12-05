@@ -16,10 +16,12 @@ import {
 } from '../types/qatra';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function isValidUuid(val: unknown): val is string {
+  return typeof val === 'string' && UUID_RE.test(val.trim());
+}
 function toUuid(val: unknown): string | null {
-  if (typeof val !== 'string') return null;
-  const trimmed = val.trim();
-  return UUID_RE.test(trimmed) ? trimmed : null;
+  if (!isValidUuid(val)) return null;
+  return val.trim();
 }
 
 export interface HouseholdInputPayload {
@@ -760,6 +762,8 @@ export interface QatraDataRepository {
     syncedVisitsCount: number;
     syncedFollowUpsCount: number;
     syncedAt: string;
+    visitIdMap?: Record<string, string>;
+    followUpIdMap?: Record<string, string>;
   }>;
   appendAuditLog(
     entry: Omit<SystemActivityLog, 'id'>,
@@ -1012,7 +1016,17 @@ export const createSupabaseRestRepository = (
           ...(patch.eligibleChildrenCount !== undefined
             ? { eligible_children_count: patch.eligibleChildrenCount }
             : {}),
+          ...(patch.lastVisitDate !== undefined
+            ? {
+                last_visit_date:
+                  patch.lastVisitDate && patch.lastVisitDate !== 'Not visited'
+                    ? patch.lastVisitDate
+                    : null,
+              }
+            : {}),
           ...(patch.visitStatus !== undefined ? { visit_status: patch.visitStatus } : {}),
+          ...(patch.followUpStatus !== undefined ? { follow_up_status: patch.followUpStatus } : {}),
+          ...(patch.followUpDate !== undefined ? { follow_up_date: patch.followUpDate || null } : {}),
           ...(patch.notes !== undefined ? { notes: patch.notes || null } : {}),
           ...(patch.gpsTag !== undefined ? { gps_tag: patch.gpsTag || null } : {}),
           ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
@@ -1622,13 +1636,21 @@ export const createSupabaseRestRepository = (
     },
     async syncPendingRecords(visits, followUps = []) {
       const pendingVisits = visits.filter((v) => !v.synced);
+      const visitIdMap: Record<string, string> = {};
       for (const v of pendingVisits) {
-        await this.recordVisit({ ...v, synced: true });
+        const saved = await this.recordVisit({ ...v, synced: true });
+        if (saved.id && saved.id !== v.id) {
+          visitIdMap[v.id] = saved.id;
+        }
       }
       const pendingFollowUps = followUps.filter((f) => f.synced === false);
+      const followUpIdMap: Record<string, string> = {};
       for (const fu of pendingFollowUps) {
-        if (fu.pendingSyncAction === 'create') {
-          await this.createFollowUp({ ...fu, synced: true });
+        if (fu.pendingSyncAction === 'create' || !isValidUuid(fu.id)) {
+          const savedFu = await this.createFollowUp({ ...fu, synced: true });
+          if (savedFu.id && savedFu.id !== fu.id) {
+            followUpIdMap[fu.id] = savedFu.id;
+          }
         } else {
           const latestHistory = fu.history?.[0];
           await this.updateFollowUp(fu.id, fu, latestHistory);
@@ -1639,6 +1661,8 @@ export const createSupabaseRestRepository = (
         syncedVisitsCount: pendingVisits.length,
         syncedFollowUpsCount: pendingFollowUps.length,
         syncedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        visitIdMap,
+        followUpIdMap,
       };
     },
     async appendAuditLog(entry, actorId) {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Baby, Plus, Search } from 'lucide-react';
 import { ChildRecord, Household } from '../../types/qatra';
 import { EmptyState, ModalShell, StatusLabel } from '../ui/CommonUI';
@@ -10,7 +10,7 @@ interface ChildRecordsViewProps {
   households: Household[];
   openAddModalTrigger?: boolean;
   onCloseExternalTrigger?: () => void;
-  onAddChild: (child: Omit<ChildRecord, 'id'>) => void;
+  onAddChild: (child: Omit<ChildRecord, 'id'>) => Promise<boolean> | boolean | void;
 }
 
 export const ChildRecordsView: React.FC<ChildRecordsViewProps> = ({
@@ -31,6 +31,13 @@ export const ChildRecordsView: React.FC<ChildRecordsViewProps> = ({
   const [dosesReceived, setDosesReceived] = useState('1');
   const [fingerMarked, setFingerMarked] = useState(true);
   const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!householdId && households.length > 0) {
+      setHouseholdId(households[0].id);
+    }
+  }, [households, householdId]);
 
   const isModalOpen = showAdd || openAddModalTrigger;
 
@@ -52,13 +59,14 @@ export const ChildRecordsView: React.FC<ChildRecordsViewProps> = ({
     });
   }, [childrenRecords, search, statusFilter]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setFormError('');
     const age = Number(ageMonths);
     const doses = Number(dosesReceived);
-    if (!childName.trim()) {
-      setFormError('Child name is required.');
+    if (childName.trim().length < 2) {
+      setFormError('Child name must be at least 2 characters.');
       return;
     }
     if (Number.isNaN(age) || age < 0 || age > 59) {
@@ -67,26 +75,34 @@ export const ChildRecordsView: React.FC<ChildRecordsViewProps> = ({
     }
     const hh = households.find((h) => h.id === householdId) || households[0];
     if (!hh) {
-      setFormError('Select a household.');
+      setFormError('Please add a household record first before adding a child record.');
       return;
     }
 
-    onAddChild({
-      childName: childName.trim(),
-      ageMonths: age,
-      gender,
-      householdId: hh.id,
-      householdCode: hh.householdCode,
-      guardianName: hh.headOfHousehold,
-      assignedArea: hh.assignedArea,
-      dosesReceived: Number.isNaN(doses) ? 1 : doses,
-      lastDoseDate: '2026-12-02',
-      fingerMarked,
-      vaccinationStatus: fingerMarked ? 'Vaccinated' : 'Due',
-    });
-
-    setChildName('');
-    closeModal();
+    setIsSaving(true);
+    try {
+      const result = await onAddChild({
+        childName: childName.trim(),
+        ageMonths: age,
+        gender,
+        householdId: hh.id,
+        householdCode: hh.householdCode,
+        guardianName: hh.headOfHousehold,
+        assignedArea: hh.assignedArea,
+        dosesReceived: Number.isNaN(doses) ? 1 : doses,
+        lastDoseDate: fingerMarked ? new Date().toISOString().slice(0, 10) : '',
+        fingerMarked,
+        vaccinationStatus: fingerMarked ? 'Vaccinated' : 'Due',
+      });
+      if (result === false) {
+        setFormError('Unable to save child record to database. Please try again.');
+        return;
+      }
+      setChildName('');
+      closeModal();
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -319,9 +335,10 @@ export const ChildRecordsView: React.FC<ChildRecordsViewProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#0F2744] hover:bg-blue-900 text-white px-4 py-2 text-xs font-semibold"
+                disabled={isSaving}
+                className="rounded-xl bg-[#0F2744] hover:bg-blue-900 disabled:opacity-60 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
               >
-                Save Child Record
+                {isSaving ? 'Saving...' : 'Save Child Record'}
               </button>
             </div>
           </form>

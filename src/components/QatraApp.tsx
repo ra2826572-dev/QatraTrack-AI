@@ -50,6 +50,7 @@ import {
   getAuthorizedVisitsForUser,
   getTodayIsoDate,
   isSupabaseConfigured,
+  isValidUuid,
   isVisitEligibleForFollowUp,
   resolveFollowUpStatus,
 } from '../services/dataService';
@@ -465,6 +466,9 @@ export default function QatraApp() {
         lastActive: 'Current session',
       };
 
+  const syncedAutoFollowUpSourceIdsRef = useRef<Set<string>>(new Set());
+  const syncedNotificationKeysRef = useRef<Set<string>>(new Set());
+
   // Automatically create missing follow-up tasks from real eligible field visits (never duplicates)
   useEffect(() => {
     if (!hydrated || visits.length === 0) return;
@@ -479,6 +483,7 @@ export default function QatraApp() {
       if (!isVisitEligibleForFollowUp(v)) continue;
       if (existingSourceIds.has(v.id)) continue;
       if (openHouseholdIds.has(v.householdId)) continue;
+      if (syncedAutoFollowUpSourceIdsRef.current.has(v.id)) continue;
       const hasNewerVisit = visits.some(
         (other) => other.householdId === v.householdId && other.visitDate > v.visitDate
       );
@@ -486,14 +491,27 @@ export default function QatraApp() {
 
       const hh = households.find((h) => h.id === v.householdId);
       const draft = buildFollowUpFromVisit(v, currentUser, hh);
+      const localId = `fu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const created: FollowUpTask = {
         ...draft,
-        id: `fu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: localId,
         synced: !isSupabaseConfigured() ? isOnline : false,
       };
       tasksToCreate.push(created);
       existingSourceIds.add(v.id);
       openHouseholdIds.add(v.householdId);
+      syncedAutoFollowUpSourceIdsRef.current.add(v.id);
+
+      if (isOnline && isSupabaseConfigured() && isValidUuid(v.householdId)) {
+        void dataRepository
+          .createFollowUp({ ...draft, synced: true })
+          .then((remote) => {
+            setFollowUps((prev) =>
+              prev.map((f) => (f.id === localId ? { ...remote, synced: true } : f))
+            );
+          })
+          .catch(() => {});
+      }
     }
 
     if (tasksToCreate.length > 0) {
@@ -512,6 +530,8 @@ export default function QatraApp() {
 
     if (dueOrOverdue.length === 0) return;
 
+    const toPersist: Array<{ localId: string; payload: Omit<NotificationItem, 'id'> }> = [];
+
     setNotifications((prev) => {
       let changed = false;
       const next = [...prev];
@@ -521,16 +541,17 @@ export default function QatraApp() {
           task.status === 'Overdue'
             ? `Overdue Follow-up · ${task.householdCode}`
             : `Follow-up Due Today · ${task.householdCode}`;
+        const dedupKey = `${task.id}::${expectedTitle}`;
         const alreadyExists = next.some(
           (n) =>
             n.category === 'followup' &&
-            n.relatedFollowUpId === task.id &&
-            n.title === expectedTitle
+            (n.relatedFollowUpId === task.id || n.title === expectedTitle)
         );
-        if (!alreadyExists) {
+        if (!alreadyExists && !syncedNotificationKeysRef.current.has(dedupKey)) {
           changed = true;
-          next.unshift({
-            id: `notif-fu-${task.id}-${task.status === 'Overdue' ? 'overdue' : task.dueDate}`,
+          syncedNotificationKeysRef.current.add(dedupKey);
+          const localId = `notif-fu-${task.id}-${task.status === 'Overdue' ? 'overdue' : task.dueDate}`;
+          const payload: Omit<NotificationItem, 'id'> = {
             category: 'followup',
             title: expectedTitle,
             message: `${task.headOfHousehold || task.householdCode} (${task.assignedArea}) — ${task.reason}. Scheduled revisit: ${task.dueDate}.`,
@@ -539,13 +560,30 @@ export default function QatraApp() {
             sender: 'Follow-up Scheduler',
             actionView: 'followups',
             relatedFollowUpId: task.id,
-          });
+          };
+          next.unshift({ id: localId, ...payload });
+          toPersist.push({ localId, payload });
         }
       }
 
       return changed ? next : prev;
     });
-  }, [hydrated, followUps]);
+
+    if (toPersist.length > 0 && isOnline && isSupabaseConfigured()) {
+      for (const item of toPersist) {
+        void dataRepository
+          .createNotification(item.payload)
+          .then((saved) => {
+            if (saved?.id && saved.id !== item.localId) {
+              setNotifications((prev) =>
+                prev.map((n) => (n.id === item.localId ? { ...n, id: saved.id } : n))
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }, [hydrated, followUps, isOnline]);
 
   const isAutoSyncingRef = useRef(false);
 
@@ -561,50 +599,50 @@ export default function QatraApp() {
       try {
         const result = await dataRepository.syncPendingRecords(visits, followUps);
         if (result.syncedVisitsCount > 0) {
-          setVisits((prev) => prev.map((v) => ({ ...v, synced: true })));
+          setVisits((prev) =>
+            prev.map((v) =>
+              !v.synced ? { ...v, id: result.visitIdMap?.[v.id] || v.id, synced: true } : v
+            )
+          );
         }
         if (result.syncedFollowUpsCount > 0) {
           setFollowUps((prev) =>
             prev.map((f) =>
-              f.synced === false ? { ...f, synced: true, pendingSyncAction: undefined } : f
+              f.synced === false
+                ? {
+                    ...f,
+                    id: result.followUpIdMap?.[f.id] || f.id,
+                    synced: true,
+                    pendingSyncAction: undefined,
+                  }
+                : f
             )
           );
         }
         setLastSyncedAt(`Today, ${result.syncedAt}`);
-        setLogs((prev) => [
-          {
-            id: `log-${Date.now()}`,
-            timestamp: new Date().toLocaleString(),
-            actorName: currentUser.name,
-            actorRole: currentUser.role,
-            action: `Auto-synced ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s)`,
-            target: 'IndexedDB Offline Queue',
-            outcome: 'Success',
-          },
-          ...prev,
-        ]);
+        const syncLogEntry: Omit<SystemActivityLog, 'id'> = {
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: `Auto-synced ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s)`,
+          target: 'IndexedDB Offline Queue',
+          outcome: 'Success',
+        };
+        setLogs((prev) => [{ ...syncLogEntry, id: `log-${Date.now()}` }, ...prev]);
+        if (isSupabaseConfigured()) {
+          void dataRepository.appendAuditLog(syncLogEntry, currentUser.id).catch(() => {});
+        }
         showToast(
           `Internet restored: ${result.syncedCount} pending offline record(s) synchronized automatically.`
         );
       } catch {
-        setLogs((prev) => [
-          {
-            id: `log-${Date.now()}`,
-            timestamp: new Date().toLocaleString(),
-            actorName: currentUser.name,
-            actorRole: currentUser.role,
-            action: 'Automatic offline sync failed',
-            target: 'IndexedDB Offline Queue',
-            outcome: 'Warning',
-          },
-          ...prev,
-        ]);
+        // Retry cleanly on next sync trigger without spamming failure logs
       } finally {
         isAutoSyncingRef.current = false;
       }
     };
     void runAutoSync();
-  }, [hydrated, isOnline, visits, followUps, currentUser.name, currentUser.role]);
+  }, [hydrated, isOnline, visits, followUps, currentUser.id, currentUser.name, currentUser.role]);
 
   // Apply Dark / Light theme cleanly
   useEffect(() => {
@@ -796,18 +834,14 @@ export default function QatraApp() {
     }
 
     setHouseholds((prev) => [createdHH, ...prev]);
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: 'Registered new household',
-        target: createdHH.householdCode,
-        outcome: 'Success',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Registered new household',
+      target: createdHH.householdCode,
+      outcome: 'Success',
+    });
     showToast(`Household ${createdHH.householdCode} saved.`);
   };
 
@@ -837,18 +871,14 @@ export default function QatraApp() {
         h.id === id ? { ...h, ...patch, updatedAt: new Date().toISOString() } : h
       )
     );
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: 'Updated household record',
-        target: existing.householdCode,
-        outcome: 'Success',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Updated household record',
+      target: existing.householdCode,
+      outcome: 'Success',
+    });
     showToast(`Household ${existing.householdCode} updated.`);
   };
 
@@ -884,18 +914,14 @@ export default function QatraApp() {
           : h
       )
     );
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: 'Archived household record',
-        target: existing.householdCode,
-        outcome: 'Success',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Archived household record',
+      target: existing.householdCode,
+      outcome: 'Success',
+    });
     showToast(`Household ${existing.householdCode} archived.`);
   };
 
@@ -930,18 +956,14 @@ export default function QatraApp() {
           : h
       )
     );
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: 'Restored household record',
-        target: existing.householdCode,
-        outcome: 'Success',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: 'Restored household record',
+      target: existing.householdCode,
+      outcome: 'Success',
+    });
     showToast(`Household ${existing.householdCode} restored.`);
   };
 
@@ -949,18 +971,14 @@ export default function QatraApp() {
     const targetHousehold = households.find((h) => h.id === payload.householdId);
 
     if (!canUserRecordVisitForHousehold(currentUser, roleMatrix, targetHousehold)) {
-      setLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
-          actorName: currentUser.name,
-          actorRole: currentUser.role,
-          action: 'Blocked unauthorized visit submission',
-          target: payload.householdCode || payload.householdId,
-          outcome: 'Blocked',
-        },
-        ...prev,
-      ]);
+      appendLog({
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Blocked unauthorized visit submission',
+        target: payload.householdCode || payload.householdId,
+        outcome: 'Blocked',
+      });
       showToast('Permission denied: you can only record visits for assigned households.');
       return false;
     }
@@ -972,18 +990,14 @@ export default function QatraApp() {
       payload.visitDate
     );
     if (dup) {
-      setLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
-          actorName: currentUser.name,
-          actorRole: currentUser.role,
-          action: 'Blocked duplicate visit submission',
-          target: `${payload.householdCode} (${payload.visitDate})`,
-          outcome: 'Blocked',
-        },
-        ...prev,
-      ]);
+      appendLog({
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Blocked duplicate visit submission',
+        target: `${payload.householdCode} (${payload.visitDate})`,
+        outcome: 'Blocked',
+      });
       showToast(`Duplicate visit blocked for ${payload.householdCode} on ${payload.visitDate}.`);
       return false;
     }
@@ -1044,6 +1058,15 @@ export default function QatraApp() {
       }
     }
 
+    const nextFollowUpStatus: Household['followUpStatus'] = createdFollowUp
+      ? createdFollowUp.status
+      : payload.followUpRequired
+      ? 'Pending'
+      : targetHousehold?.followUpStatus || 'None';
+    const nextFollowUpDate = createdFollowUp
+      ? createdFollowUp.dueDate
+      : payload.followUpDate || targetHousehold?.followUpDate;
+
     setHouseholds((prev) =>
       prev.map((h) => {
         if (h.id !== payload.householdId) return h;
@@ -1051,37 +1074,41 @@ export default function QatraApp() {
           ...h,
           lastVisitDate: payload.visitDate,
           visitStatus: mappedHouseholdStatus,
-          followUpStatus: createdFollowUp
-            ? createdFollowUp.status
-            : payload.followUpRequired
-            ? 'Pending'
-            : h.followUpStatus,
-          followUpDate: createdFollowUp ? createdFollowUp.dueDate : payload.followUpDate,
+          followUpStatus: nextFollowUpStatus,
+          followUpDate: nextFollowUpDate,
           updatedAt: new Date().toISOString(),
         };
       })
     );
 
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: newVisit.synced
-          ? `Recorded household visit (${payload.outcomeStatus || payload.verifiedStatus})${
-              createdFollowUp ? ' · Auto-created follow-up' : ''
-            }`
-          : `Saved offline visit to IndexedDB queue (${payload.outcomeStatus || payload.verifiedStatus})`,
-        target: payload.householdCode,
-        outcome: newVisit.synced ? 'Success' : 'Warning',
-      },
-      ...prev,
-    ]);
+    if (isOnline && isSupabaseConfigured() && newVisit.synced) {
+      void dataRepository
+        .updateHousehold(payload.householdId, {
+          householdCode: payload.householdCode,
+          lastVisitDate: payload.visitDate,
+          visitStatus: mappedHouseholdStatus,
+          followUpStatus: nextFollowUpStatus,
+          followUpDate: nextFollowUpDate,
+        })
+        .catch(() => {});
+    }
+
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: newVisit.synced
+        ? `Recorded household visit in Supabase (${payload.outcomeStatus || payload.verifiedStatus})${
+            createdFollowUp ? ' · Auto-created follow-up' : ''
+          }`
+        : `Saved offline visit to IndexedDB queue (${payload.outcomeStatus || payload.verifiedStatus})`,
+      target: payload.householdCode,
+      outcome: newVisit.synced ? 'Success' : 'Warning',
+    });
 
     showToast(
       newVisit.synced
-        ? `Visit saved for ${payload.householdCode}${createdFollowUp ? ' (Follow-up scheduled).' : '.'}`
+        ? `Visit saved to Supabase for ${payload.householdCode}${createdFollowUp ? ' (Follow-up scheduled).' : '.'}`
         : `Offline visit queued in IndexedDB for ${payload.householdCode}.`
     );
     return true;
@@ -1096,18 +1123,14 @@ export default function QatraApp() {
     if (!existing) return false;
 
     if (!canUserCorrectVisit(currentUser, roleMatrix, existing, authorizedHouseholds)) {
-      setLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
-          actorName: currentUser.name,
-          actorRole: currentUser.role,
-          action: 'Blocked unauthorized visit correction',
-          target: existing.householdCode,
-          outcome: 'Blocked',
-        },
-        ...prev,
-      ]);
+      appendLog({
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Blocked unauthorized visit correction',
+        target: existing.householdCode,
+        outcome: 'Blocked',
+      });
       showToast('Permission denied: you are not authorized to correct this visit.');
       return false;
     }
@@ -1137,7 +1160,7 @@ export default function QatraApp() {
       synced: isOnline,
     };
 
-    if (isOnline && isSupabaseConfigured()) {
+    if (isOnline && isSupabaseConfigured() && isValidUuid(id)) {
       try {
         await dataRepository.updateVisit(id, updatedPatch);
       } catch {
@@ -1176,18 +1199,26 @@ export default function QatraApp() {
       )
     );
 
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: `Authorized correction to visit (${reason.trim()})`,
-        target: existing.householdCode,
-        outcome: 'Success',
-      },
-      ...prev,
-    ]);
+    if (isOnline && isSupabaseConfigured() && updatedPatch.synced) {
+      void dataRepository
+        .updateHousehold(existing.householdId, {
+          householdCode: existing.householdCode,
+          lastVisitDate: updatedPatch.visitDate || existing.visitDate,
+          visitStatus: mappedHouseholdStatus,
+          ...(updatedPatch.followUpRequired ? { followUpStatus: 'Pending' } : {}),
+          ...(updatedPatch.followUpDate ? { followUpDate: updatedPatch.followUpDate } : {}),
+        })
+        .catch(() => {});
+    }
+
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: `Authorized correction to visit (${reason.trim()})`,
+      target: existing.householdCode,
+      outcome: 'Success',
+    });
 
     showToast(`Authorized correction saved for ${existing.householdCode}.`);
     return true;
@@ -1204,18 +1235,14 @@ export default function QatraApp() {
       !canUserManageFollowUps(currentUser, roleMatrix) ||
       !canUserAccessFollowUp(task, currentUser, authorizedHouseholds, areas, users)
     ) {
-      setLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toLocaleString(),
-          actorName: currentUser.name,
-          actorRole: currentUser.role,
-          action: 'Blocked unauthorized follow-up update',
-          target: task.householdCode,
-          outcome: 'Blocked',
-        },
-        ...prev,
-      ]);
+      appendLog({
+        timestamp: new Date().toLocaleString(),
+        actorName: currentUser.name,
+        actorRole: currentUser.role,
+        action: 'Blocked unauthorized follow-up update',
+        target: task.householdCode,
+        outcome: 'Blocked',
+      });
       showToast('Permission denied: you cannot update this follow-up.');
       return false;
     }
@@ -1229,6 +1256,12 @@ export default function QatraApp() {
 
     // Preserve ALL previous FieldVisit history: append a new revisit visit when logging revisit result
     let appendedRevisitId: string | undefined = task.revisitVisitId;
+    let nextHouseholdPatch: Partial<Household> = {
+      householdCode: task.householdCode,
+      followUpStatus: nextStatus,
+      followUpDate: payload.dueDate,
+    };
+
     if (
       payload.includeRevisitResult &&
       payload.revisitDate &&
@@ -1238,9 +1271,10 @@ export default function QatraApp() {
       typeof payload.revisitVaccinatedCount === 'number'
     ) {
       const targetHH = households.find((h) => h.id === task.householdId);
-      const campaignId = task.campaignId || targetHH?.campaignId || activeCampaign?.id || '';
+      const campaignId =
+        task.campaignId || targetHH?.campaignId || activeCampaign?.id || 'general-polio-round';
       const campaignName =
-        task.campaignName || targetHH?.campaignName || activeCampaign?.name || 'Follow-up Revisit';
+        task.campaignName || targetHH?.campaignName || activeCampaign?.name || 'General Polio Round';
 
       const duplicateSameDate = findDuplicateVisit(
         visits,
@@ -1292,7 +1326,6 @@ export default function QatraApp() {
         setVisits((prev) => [createdRevisit, ...prev]);
       }
 
-      // Update household latest visit status without touching prior visit logs
       const nextHouseholdStatus: VisitStatus =
         payload.revisitOutcomeStatus === 'Household Closed'
           ? 'Locked Home'
@@ -1301,6 +1334,14 @@ export default function QatraApp() {
           : payload.revisitVerifiedStatus === 'Verified Vaccinated'
           ? 'Completed'
           : 'Revisit Required';
+
+      nextHouseholdPatch = {
+        householdCode: task.householdCode,
+        lastVisitDate: payload.revisitDate,
+        visitStatus: nextHouseholdStatus,
+        followUpStatus: nextStatus,
+        followUpDate: payload.dueDate,
+      };
 
       setHouseholds((prev) =>
         prev.map((h) =>
@@ -1380,9 +1421,21 @@ export default function QatraApp() {
       pendingSyncAction: isOnline ? undefined : task.pendingSyncAction || 'update',
     };
 
+    let resolvedFollowUpId = id;
     if (isOnline && isSupabaseConfigured()) {
       try {
-        await dataRepository.updateFollowUp(id, updatedPatch, historyEntry);
+        if (!isValidUuid(id)) {
+          const created = await dataRepository.createFollowUp({
+            ...task,
+            ...updatedPatch,
+            history: [historyEntry, ...(task.history || [])],
+            synced: true,
+          });
+          if (created.id) resolvedFollowUpId = created.id;
+        } else {
+          await dataRepository.updateFollowUp(id, updatedPatch, historyEntry);
+        }
+        await dataRepository.updateHousehold(task.householdId, nextHouseholdPatch).catch(() => {});
       } catch {
         updatedPatch.synced = false;
         updatedPatch.pendingSyncAction = task.pendingSyncAction || 'update';
@@ -1395,6 +1448,7 @@ export default function QatraApp() {
           ? {
               ...f,
               ...updatedPatch,
+              id: resolvedFollowUpId,
               history: [historyEntry, ...(f.history || [])],
             }
           : f
@@ -1403,28 +1457,32 @@ export default function QatraApp() {
 
     if (nextStatus === 'Completed') {
       setNotifications((prev) =>
-        prev.map((n) => (n.relatedFollowUpId === id ? { ...n, read: true } : n))
+        prev.map((n) => {
+          if (n.relatedFollowUpId === id || n.relatedFollowUpId === resolvedFollowUpId) {
+            if (isOnline && isSupabaseConfigured() && isValidUuid(n.id)) {
+              void dataRepository.markNotificationRead(n.id).catch(() => {});
+            }
+            return { ...n, read: true };
+          }
+          return n;
+        })
       );
     }
 
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: updatedPatch.synced
-          ? historyEntry.action
-          : `Queued offline follow-up update in IndexedDB (${historyEntry.action})`,
-        target: task.householdCode,
-        outcome: updatedPatch.synced ? 'Success' : 'Warning',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: updatedPatch.synced
+        ? `${historyEntry.action} (Saved to Supabase)`
+        : `Queued offline follow-up update in IndexedDB (${historyEntry.action})`,
+      target: task.householdCode,
+      outcome: updatedPatch.synced ? 'Success' : 'Warning',
+    });
 
     showToast(
       updatedPatch.synced
-        ? `Follow-up ${task.householdCode} updated (${nextStatus}).`
+        ? `Follow-up ${task.householdCode} saved to Supabase (${nextStatus}).`
         : `Offline follow-up update saved to IndexedDB for ${task.householdCode}.`
     );
     return true;
@@ -1438,7 +1496,7 @@ export default function QatraApp() {
     }
   };
 
-  const handleAddChild = async (payload: Omit<ChildRecord, 'id'>) => {
+  const handleAddChild = async (payload: Omit<ChildRecord, 'id'>): Promise<boolean> => {
     let created: ChildRecord = { ...payload, id: `ch-${Date.now()}` };
     let savedRemote = false;
     if (isOnline && isSupabaseConfigured()) {
@@ -1446,7 +1504,8 @@ export default function QatraApp() {
         created = await dataRepository.addChildRecord(payload);
         savedRemote = true;
       } catch {
-        // Keep in local IndexedDB if offline or table missing
+        showToast('Unable to save child record to Supabase.');
+        return false;
       }
     }
     setChildrenRecords((prev) => [created, ...prev]);
@@ -1463,6 +1522,7 @@ export default function QatraApp() {
         ? `Child record saved to Supabase for ${created.childName}.`
         : `Child record added for ${created.childName}.`
     );
+    return true;
   };
 
   const handleScheduleQuickFollowUp = async (e: React.FormEvent) => {
@@ -1502,7 +1562,7 @@ export default function QatraApp() {
       reason: fuReason,
       priority: 'High',
       eligibleChildren: hh.eligibleChildrenCount,
-      lastAttemptNotes: 'Scheduled directly from quick follow-up form.',
+      lastAttemptNotes: 'Scheduled directly from follow-up form.',
       synced: isOnline,
       pendingSyncAction: isOnline ? undefined : 'create',
       history: [historyEntry],
@@ -1514,6 +1574,13 @@ export default function QatraApp() {
     if (isOnline && isSupabaseConfigured()) {
       try {
         createdTask = await dataRepository.createFollowUp(draft);
+        await dataRepository
+          .updateHousehold(hh.id, {
+            householdCode: hh.householdCode,
+            followUpStatus: initialStatus,
+            followUpDate: fuDueDate,
+          })
+          .catch(() => {});
       } catch {
         createdTask = {
           ...draft,
@@ -1532,20 +1599,22 @@ export default function QatraApp() {
           : h
       )
     );
-    setLogs((prev) => [
-      {
-        id: `log-${Date.now()}`,
-        timestamp: new Date().toLocaleString(),
-        actorName: currentUser.name,
-        actorRole: currentUser.role,
-        action: `Scheduled follow-up for ${fuDueDate}`,
-        target: hh.householdCode,
-        outcome: createdTask.synced ? 'Success' : 'Warning',
-      },
-      ...prev,
-    ]);
+    appendLog({
+      timestamp: new Date().toLocaleString(),
+      actorName: currentUser.name,
+      actorRole: currentUser.role,
+      action: createdTask.synced
+        ? `Scheduled follow-up in Supabase for ${fuDueDate}`
+        : `Queued offline follow-up for ${fuDueDate}`,
+      target: hh.householdCode,
+      outcome: createdTask.synced ? 'Success' : 'Warning',
+    });
     setShowQuickFollowUpModal(false);
-    showToast(`Follow-up scheduled for ${hh.householdCode}.`);
+    showToast(
+      createdTask.synced
+        ? `Follow-up saved to Supabase for ${hh.householdCode}.`
+        : `Follow-up queued offline for ${hh.householdCode}.`
+    );
   };
 
   const handleSyncNow = async () => {
@@ -1555,30 +1624,37 @@ export default function QatraApp() {
     }
     try {
       const result = await dataRepository.syncPendingRecords(visits, followUps);
-      setVisits((prev) => prev.map((v) => ({ ...v, synced: true })));
+      setVisits((prev) =>
+        prev.map((v) =>
+          !v.synced ? { ...v, id: result.visitIdMap?.[v.id] || v.id, synced: true } : v
+        )
+      );
       setFollowUps((prev) =>
         prev.map((f) =>
-          f.synced === false ? { ...f, synced: true, pendingSyncAction: undefined } : f
+          f.synced === false
+            ? {
+                ...f,
+                id: result.followUpIdMap?.[f.id] || f.id,
+                synced: true,
+                pendingSyncAction: undefined,
+              }
+            : f
         )
       );
       setLastSyncedAt(`Today, ${result.syncedAt}`);
       if (result.syncedCount > 0) {
-        setLogs((prev) => [
-          {
-            id: `log-${Date.now()}`,
-            timestamp: new Date().toLocaleString(),
-            actorName: currentUser.name,
-            actorRole: currentUser.role,
-            action: `Synchronized ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s)`,
-            target: 'Sync Queue',
-            outcome: 'Success',
-          },
-          ...prev,
-        ]);
+        appendLog({
+          timestamp: new Date().toLocaleString(),
+          actorName: currentUser.name,
+          actorRole: currentUser.role,
+          action: `Synchronized ${result.syncedVisitsCount} visit(s) and ${result.syncedFollowUpsCount} follow-up update(s) to Supabase`,
+          target: 'Sync Queue',
+          outcome: 'Success',
+        });
       }
       showToast(
         result.syncedCount > 0
-          ? `Synchronized ${result.syncedCount} pending record(s).`
+          ? `Synchronized ${result.syncedCount} pending record(s) to Supabase.`
           : 'All visit and follow-up records are already synchronized.'
       );
     } catch {
@@ -1726,6 +1802,10 @@ export default function QatraApp() {
             users={users}
             campaigns={campaigns}
             areas={areas}
+            households={households}
+            visits={visits}
+            childrenRecords={childrenRecords}
+            followUps={followUps}
             logs={logs}
             onNavigate={setActiveView}
           />
@@ -1794,6 +1874,7 @@ export default function QatraApp() {
               setActiveView('visits');
             }}
             onSyncPendingNow={handleSyncNow}
+            onOpenScheduleFollowUp={() => setShowQuickFollowUpModal(true)}
           />
         )}
 
