@@ -178,31 +178,16 @@ export function getAuthorizedWorkersForAssignment(
 ): UserAccount[] {
   const activeWorkers = users.filter((u) => u.role === 'worker' && u.status === 'Active');
 
-  if (currentUser.role === 'worker') {
-    const matched = activeWorkers.filter(
-      (w) =>
-        w.id === currentUser.id ||
-        w.email.toLowerCase() === currentUser.email.toLowerCase()
-    );
-    return matched.length > 0 ? matched : [currentUser];
+  if (currentUser.role === 'admin' || currentUser.role === 'supervisor') {
+    return activeWorkers;
   }
 
-  if (currentUser.role === 'supervisor') {
-    const supervisedAreaNames = new Set(
-      areas
-        .filter((a) => a.supervisorName.toLowerCase() === currentUser.name.toLowerCase())
-        .map((a) => a.name.toLowerCase())
-    );
-    if (supervisedAreaNames.size > 0) {
-      return activeWorkers.filter(
-        (w) =>
-          supervisedAreaNames.has(w.assignedArea.toLowerCase()) ||
-          w.assignedArea === 'Unassigned'
-      );
-    }
-  }
-
-  return activeWorkers;
+  const matched = activeWorkers.filter(
+    (w) =>
+      w.id === currentUser.id ||
+      w.email.toLowerCase() === currentUser.email.toLowerCase()
+  );
+  return matched.length > 0 ? matched : [currentUser];
 }
 
 export function getAuthorizedHouseholdsForUser(
@@ -211,7 +196,7 @@ export function getAuthorizedHouseholdsForUser(
   areas: AreaSector[],
   users: UserAccount[]
 ): Household[] {
-  if (currentUser.role === 'admin') {
+  if (currentUser.role === 'admin' || currentUser.role === 'supervisor') {
     return households;
   }
 
@@ -436,7 +421,7 @@ export function getAuthorizedVisitsForUser(
   areas: AreaSector[],
   users: UserAccount[]
 ): FieldVisit[] {
-  if (currentUser.role === 'admin') {
+  if (currentUser.role === 'admin' || currentUser.role === 'supervisor') {
     return visits;
   }
 
@@ -584,7 +569,7 @@ export function canUserAccessFollowUp(
   areas: AreaSector[],
   users: UserAccount[]
 ): boolean {
-  if (currentUser.role === 'admin') return true;
+  if (currentUser.role === 'admin' || currentUser.role === 'supervisor') return true;
   if (authorizedHouseholds.some((h) => h.id === task.householdId)) return true;
 
   if (currentUser.role === 'worker') {

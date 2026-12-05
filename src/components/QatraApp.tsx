@@ -710,7 +710,12 @@ export default function QatraApp() {
     setActiveSessionToken('');
   };
 
-  const upsertCurrentUserProfile = (username: string, phone: string, explicitId?: string) => {
+  const upsertCurrentUserProfile = (
+    username: string,
+    phone: string,
+    explicitId?: string,
+    avatarUrl?: string
+  ) => {
     const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
     const phoneDigits = phone.replace(/\D/g, '');
     setUsers((prev) => {
@@ -729,6 +734,7 @@ export default function QatraApp() {
                 id: explicitId || u.id,
                 name: username,
                 phone,
+                ...(avatarUrl ? { avatarUrl } : {}),
                 lastActive: 'Active now',
               }
             : u
@@ -743,11 +749,12 @@ export default function QatraApp() {
           activeRole === 'admin' ? 'Central Administration' : 'Unassigned',
         phone,
         avatarUrl:
-          activeRole === 'admin'
+          avatarUrl ||
+          (activeRole === 'admin'
             ? ASSET_PATHS.avatarAdmin
             : activeRole === 'supervisor'
             ? ASSET_PATHS.avatarSupervisor
-            : ASSET_PATHS.avatarWorker,
+            : ASSET_PATHS.avatarWorker),
         status: 'Active',
         lastActive: 'Active now',
       };
@@ -755,7 +762,11 @@ export default function QatraApp() {
     });
   };
 
-  const handleCompletePostSignInProfile = async (username: string, phone: string) => {
+  const handleCompletePostSignInProfile = async (
+    username: string,
+    phone: string,
+    avatarUrl?: string
+  ) => {
     const emailNormalized = (activeUserEmail || currentUser.email).trim().toLowerCase();
     let savedToRemote = false;
     let resolvedId = `usr-${Date.now()}`;
@@ -793,7 +804,7 @@ export default function QatraApp() {
       signedInAt: new Date().toISOString(),
     });
 
-    upsertCurrentUserProfile(username, phone, resolvedId);
+    upsertCurrentUserProfile(username, phone, resolvedId, avatarUrl);
     setLogs((prev) => [
       {
         id: `log-${Date.now()}`,
@@ -2087,10 +2098,10 @@ export default function QatraApp() {
             theme={theme}
             onLanguageChange={setLanguage}
             onThemeChange={setTheme}
-            onUpdateProfile={(name, phone) => {
+            onUpdateProfile={(name, phone, avatarUrl) => {
               setActiveUserName(name);
               setActiveUserPhone(phone);
-              upsertCurrentUserProfile(name, phone, activeUserId || undefined);
+              upsertCurrentUserProfile(name, phone, activeUserId || undefined, avatarUrl);
               writePersistedSession({
                 sessionToken: activeSessionToken || undefined,
                 profileId: activeUserId || undefined,

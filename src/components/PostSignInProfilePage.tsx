@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   CheckCircle2,
   Globe,
   HeartPulse,
@@ -12,6 +13,7 @@ import {
   Phone,
   ShieldCheck,
   Sun,
+  Upload,
   User,
 } from 'lucide-react';
 import { LanguageCode, ThemePreference, UserRole } from '../types/qatra';
@@ -23,11 +25,12 @@ interface PostSignInProfilePageProps {
   role: UserRole;
   initialName?: string;
   initialPhone?: string;
+  initialAvatar?: string;
   language: LanguageCode;
   theme: ThemePreference;
   onLanguageChange: (lang: LanguageCode) => void;
   onThemeChange: (theme: ThemePreference) => void;
-  onComplete: (username: string, phone: string) => void;
+  onComplete: (username: string, phone: string, avatarUrl?: string) => void;
   onBackToSignIn: () => void;
 }
 
@@ -37,11 +40,18 @@ const ROLE_LABELS: Record<UserRole, { en: string; ur: string }> = {
   admin: { en: 'Program Administrator', ur: 'پروگرام ایڈمنسٹریٹر' },
 };
 
+function defaultAvatarForRole(role: UserRole): string {
+  if (role === 'admin') return '/images/avatar_admin_1796207952607.jpg';
+  if (role === 'supervisor') return '/images/avatar_supervisor_1796207952070.jpg';
+  return '/images/avatar_field_worker_1796207951547.jpg';
+}
+
 export const PostSignInProfilePage: React.FC<PostSignInProfilePageProps> = ({
   email,
   role,
   initialName = '',
   initialPhone = '',
+  initialAvatar = '',
   language,
   theme,
   onLanguageChange,
@@ -55,8 +65,23 @@ export const PostSignInProfilePage: React.FC<PostSignInProfilePageProps> = ({
 
   const [username, setUsername] = useState(initialName);
   const [phone, setPhone] = useState(initialPhone);
+  const [avatarUrl, setAvatarUrl] = useState(initialAvatar || defaultAvatarForRole(role));
+  const [imgError, setImgError] = useState(false);
   const [errors, setErrors] = useState<{ username?: string; phone?: string }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAvatarUrl(reader.result);
+        setImgError(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,7 +108,7 @@ export const PostSignInProfilePage: React.FC<PostSignInProfilePageProps> = ({
     setIsSubmitting(true);
     window.setTimeout(() => {
       setIsSubmitting(false);
-      onComplete(cleanName, cleanPhone);
+      onComplete(cleanName, cleanPhone, avatarUrl);
     }, 250);
   };
 
@@ -257,6 +282,44 @@ export const PostSignInProfilePage: React.FC<PostSignInProfilePageProps> = ({
               </div>
 
               <form onSubmit={handleSubmit} noValidate className="space-y-4">
+                {/* Profile Image / Avatar Upload */}
+                <div className="flex flex-col items-center justify-center pb-2">
+                  <div className="relative group cursor-pointer">
+                    <div className="w-20 h-20 rounded-full border-2 border-blue-200 dark:border-slate-700 overflow-hidden shadow-md bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+                      {avatarUrl && !imgError ? (
+                        <img
+                          src={avatarUrl}
+                          alt="Profile Avatar"
+                          onError={() => setImgError(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-8 h-8 text-slate-400" />
+                      )}
+                    </div>
+                    <label
+                      htmlFor="profile-avatar-upload"
+                      className="absolute inset-0 rounded-full bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white cursor-pointer"
+                    >
+                      <Camera className="w-5 h-5 mb-0.5" />
+                      <span className="text-[10px] font-semibold">{isUr ? 'تصویر' : 'Upload'}</span>
+                    </label>
+                  </div>
+                  <input
+                    id="profile-avatar-upload"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageChange}
+                    className="hidden"
+                  />
+                  <label
+                    htmlFor="profile-avatar-upload"
+                    className="mt-2 text-xs font-medium text-[#1D70F1] dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    {isUr ? 'پروفائل تصویر اپ لوڈ کریں' : 'Upload Profile Picture'}
+                  </label>
+                </div>
+
                 {/* Username */}
                 <div>
                   <label

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Globe,
   Lock,
@@ -20,7 +21,7 @@ interface SettingsViewProps {
   theme: ThemePreference;
   onLanguageChange: (lang: LanguageCode) => void;
   onThemeChange: (theme: ThemePreference) => void;
-  onUpdateProfile: (name: string, phone: string) => void;
+  onUpdateProfile: (name: string, phone: string, avatarUrl?: string) => void;
   onLogout: () => void;
 }
 
@@ -35,6 +36,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [name, setName] = useState(currentUser.name);
   const [phone, setPhone] = useState(currentUser.phone);
+  const [avatarUrl, setAvatarUrl] = useState(currentUser.avatarUrl || '');
   const [savedNotice, setSavedNotice] = useState('');
 
   const [notifyAssignments, setNotifyAssignments] = useState(true);
@@ -46,10 +48,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [securityNotice, setSecurityNotice] = useState('');
 
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAvatarUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleProfileSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    onUpdateProfile(name.trim(), phone.trim());
+    onUpdateProfile(name.trim(), phone.trim(), avatarUrl);
     setSavedNotice('Profile details updated in active session.');
     window.setTimeout(() => setSavedNotice(''), 3000);
   };
@@ -92,13 +106,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-4">
-          <UserAvatar src={currentUser.avatarUrl} name={currentUser.name} size="lg" />
+          <div className="relative group cursor-pointer">
+            <div className="w-16 h-16 rounded-full border-2 border-blue-200 dark:border-slate-700 overflow-hidden shadow-md bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="Profile Avatar" className="w-full h-full object-cover" />
+              ) : (
+                <User className="w-6 h-6 text-slate-400" />
+              )}
+            </div>
+            <label
+              htmlFor="settings-avatar-upload"
+              className="absolute inset-0 rounded-full bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white cursor-pointer"
+            >
+              <Camera className="w-4 h-4" />
+            </label>
+          </div>
+          <input
+            id="settings-avatar-upload"
+            type="file"
+            accept="image/*"
+            onChange={handleImageChange}
+            className="hidden"
+          />
           <div>
-            <p className="text-sm font-bold text-slate-900 dark:text-white">{currentUser.name}</p>
+            <p className="text-sm font-bold text-slate-900 dark:text-white">{name || currentUser.name}</p>
             <p className="text-xs text-slate-500">
               {currentUser.role.toUpperCase()} · {currentUser.assignedArea}
             </p>
             <p className="text-xs font-mono text-slate-400">{currentUser.email}</p>
+            <label
+              htmlFor="settings-avatar-upload"
+              className="mt-1 inline-block text-[11px] font-semibold text-[#1D70F1] dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              Change Photo
+            </label>
           </div>
         </div>
 
