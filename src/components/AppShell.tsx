@@ -135,7 +135,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       ];
     }
 
-    // Supervisor Navigation matching screenshot
+    // Supervisor Navigation matching screenshot & full record visibility
     return [
       { key: 'dashboard', label: t.nav.dashboard, icon: <Home className="w-4 h-4" /> },
       { key: 'households', label: t.nav.households, icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -157,6 +157,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         icon: <Bell className="w-4 h-4" />,
         badgeCount: unreadNotifications,
       },
+      { key: 'sync', label: t.nav.sync, icon: <Wifi className="w-4 h-4" /> },
       { key: 'settings', label: t.nav.settings, icon: <Settings className="w-4 h-4" /> },
     ];
   };
